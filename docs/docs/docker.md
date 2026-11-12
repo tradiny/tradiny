@@ -138,3 +138,14 @@ Second,
 
 1. Setup `DB` env variable to `/app/host/db.sqlite3`
 1. Setup `VAPID_KEY_PATH` env variable to `/app/host/private_key.pem`
+
+## Email Notifications with Gmail
+
+1. [Create new Gmail account](https://support.google.com/mail/answer/56256?hl=en)
+
+1. [Enable 2-step verification](https://myaccount.google.com/security)
+
+1. [Go to App Passwords](https://myaccount.google.com/apppasswords)
+
+    - Enter app name: `Tradiny`
+    - Copy the app password and provide it during the `setup.exe` process

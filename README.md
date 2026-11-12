@@ -2,8 +2,7 @@
 
 Tradiny is a lightweight yet full-featured, highly-extensible, open-source charting platform. Draw time-series data such as line charts or candlestick charts. 
 
-[<a href="https://tradiny.com" target="_blank">Website</a>](https://tradiny.com) |
-[<a href="https://docs.tradiny.com/" target="_blank">Documentation</a>](https://docs.tradiny.com/) |
+[<a href="https://tradiny.github.io" target="_blank">Website and documentation</a>](https://tradiny.github.io) |
 [<a href="https://demo.tradiny.com" target="_blank">Demo</a>](https://demo.tradiny.com)
 
 ## Features

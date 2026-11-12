@@ -8,19 +8,3 @@ To further this vision of simplicity and accessibility, we released Tradiny in 2
 Now, everyone can install Tradiny on their computer, adjust it to their needs, and contribute to its development.
 
 What's next? To continue supporting and developing Tradiny, we offer [commercial licenses](license.md). for businesses, along with customization options, white-label solutions, and the development of new features.
-
-# Development Plan
-
-## 2026-2027
-
-- **Data Grouping**: Combine your data/assets into logical categories.
-
-- **News**: Display news directly on chart.
-
-    Parse RSS, download articles using Selenium, classify and summarize by ChatGPT, include the summaries in the chat as context.
-
-- **CoinGecko Data Source Integration**
-
-- **Chart Types**: Support for Renko and Volume Profile.
-
-    Other chart types: Point and Figure Chart, Heikin-Ashi, Kagi Chart, Range Bar Chart, Tick Chart, Volume Profile, and Equivolume Chart.

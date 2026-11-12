@@ -1,8 +1,7 @@
 site_name: Tradiny Documentation
 nav:
   - Home: index.md
-  - Running on Local Computer: local.md
-  - Running on Server: docker.md
+  - Running Tradiny: docker.md
   - Run Everything with Docker Compose: docker-compose.md
   - Development and Customizations:
     - Architecture:
