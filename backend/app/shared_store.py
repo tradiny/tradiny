@@ -10,34 +10,24 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
-"""Process-shared caches that keep DataFrame work out of the IPC path.
-
-The previous implementation stored both caches in a ``multiprocessing.Manager``
-proxy. A Manager proxy serializes every value on every access, so a single
-``historical_data_cache[key]["cached_df"].iterrows()`` inside an indicator
-worker crossed the manager pipe once per lookup and pickled the whole frame
-both ways. With INDICATOR_WORKERS=16 that was the dominant cost of a scan.
-
-This replaces the manager with two plain per-process dicts:
+"""Process-shared caches.
 
 ``historical_data_cache``
-    Populated in the main process (provider responses arrive there) and read by
-    the WS handlers and the scanner. Under the fork start method the indicator
-    pool inherits the same dict object, so a worker read is a plain memory
-    access. It is exposed through ``HistoricalCache`` rather than as a bare
-    module-level dict so that every consumer shares one object even if the
-    module attribute is rebound.
+    The candle store, written by the main process (provider responses arrive
+    there via ``merge_data``) and read by the indicator process pool. This
+    crossing is the reason it must be a ``multiprocessing.Manager`` proxy: a
+    plain per-process dict is copy-on-write under fork, so a pool worker keeps
+    the snapshot it inherited at fork time and never sees later writes from the
+    parent. That silently starves every indicator ("do not have data" / no_data)
+    whenever a worker is forked before the candles are cached. The Manager proxy
+    costs an IPC round-trip per access, which is the price of correctness here.
 
 ``indicator_result_cache()``
-    A bounded, lock-protected LRU living inside each worker process. This is
-    where repeated work actually gets deduped: a full-book scan evaluates the
-    same indicator on thousands of candidates, and each worker answers those
-    from local memory instead of a manager round-trip.
-
-Note on worker visibility: the pools are created with fork (see
-``server.py``), so child processes share the parent's memory. If the start
-method is ever changed to spawn, the historical cache must be re-attached in
-each worker via ``BlockingFetcher``'s initializer.
+    A bounded, lock-protected LRU living inside each worker process. This one is
+    deliberately *not* shared: it caches computed indicator results, is written
+    and read within the same process, and sharing it would add Manager traffic
+    for no benefit. Per-process is what lets repeated scan work be deduped with
+    a local dict lookup instead of an IPC round-trip.
 """
 
 from __future__ import annotations
@@ -46,53 +36,6 @@ import threading
 import time
 from collections import OrderedDict
 from typing import Any
-
-
-class HistoricalCache:
-    """Mutable mapping wrapper so all importers share one backing dict.
-
-    ``app.globals.historical_data_cache`` is a module-level name that other
-    modules import by value. Rebinding it would silently split the cache in
-    two, so consumers go through this object instead.
-    """
-
-    __slots__ = ("_data",)
-
-    def __init__(self, data: dict | None = None):
-        object.__setattr__(self, "_data", data if data is not None else {})
-
-    def __getitem__(self, key):
-        return self._data[key]
-
-    def __setitem__(self, key, value):
-        self._data[key] = value
-
-    def __delitem__(self, key):
-        del self._data[key]
-
-    def __contains__(self, key):
-        return key in self._data
-
-    def __len__(self):
-        return len(self._data)
-
-    def __iter__(self):
-        return iter(self._data)
-
-    def keys(self):
-        return self._data.keys()
-
-    def get(self, key, default=None):
-        return self._data.get(key, default)
-
-    def pop(self, key, *args):
-        return self._data.pop(key, *args)
-
-    def popitem(self):
-        return self._data.popitem()
-
-    def clear(self):
-        self._data.clear()
 
 
 class BoundedLRUCache:

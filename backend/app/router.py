@@ -343,7 +343,7 @@ async def process_message(
                 "client_id": id(websocket),
                 "client_ip": websocket.client.host,
             }
-            logging.debug(f"Adding task {task['action']} to {scanner_queue[0]}")
+            logging.info(f"Adding task {task['action']} to {scanner_queue[0]}")
             try:
                 trigger_scanner_worker(scanner_queue[0], task)
             except ScanQueueFull:

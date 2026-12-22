@@ -39,6 +39,12 @@ def get_shared_cache() -> dict[str, Any]:
     there is exactly one cache object per process no matter which module a
     caller reaches it through. Falls back to an empty mapping when nothing was
     injected, so callers never see None.
+
+    The cache is a ``multiprocessing.Manager`` proxy (see app/globals.py), so
+    reads and writes are visible across the main process and the indicator
+    pool. A plain dict would not be: under fork a pool worker keeps the
+    copy-on-write snapshot it inherited and never sees the parent's later
+    writes, which starves every indicator.
     """
     if _shared_cache is not None:
         return _shared_cache

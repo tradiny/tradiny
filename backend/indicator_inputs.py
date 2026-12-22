@@ -106,8 +106,30 @@ def validate_inputs(inputs: dict, declared: list | None) -> dict:
             )
         validated[name] = coerced
 
+    # Fill any declared input the caller omitted with its default. A stale
+    # frontend bundle or DB entity can send a partial inputs dict; calc() then
+    # raises "missing required positional argument", send_indicator_data
+    # returns None, and the client silently renders nothing (the symptom users
+    # report as "indicators show no readings"). Supplying defaults here keeps
+    # calc() callable no matter how incomplete the request is.
+    for descriptor in declared:
+        if not isinstance(descriptor, dict):
+            continue
+        name = descriptor.get("name")
+        if name is None or name in validated:
+            continue
+        default = descriptor.get("default")
+        if isinstance(default, (list, tuple)) and default:
+            validated[name] = default[0]
+            changed = True
+            logging.debug(
+                "Filled missing indicator input %r with its default %r",
+                name,
+                default[0],
+            )
+
     if changed:
-        suppress_repeated("clamped an indicator input onto its declared space")
+        suppress_repeated("adjusted indicator inputs at the boundary")
 
     return validated
 

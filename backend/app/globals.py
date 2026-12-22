@@ -14,16 +14,19 @@ import threading
 
 import db
 from config import Config
+from multiprocessing import Manager
 
 from .fetcher import BlockingFetcher
-from .shared_store import HistoricalCache
 
 dbconn = db.create_connection(Config.DB)
 
-# Plain per-process memory, not a Manager proxy. A Manager proxy pickles every
-# value on every access; these caches are read constantly on the scan path, so
-# they must stay local. See app/shared_store.py for the full rationale.
-historical_data_cache = HistoricalCache()
+# The historical candle cache must be visible across processes: the main process
+# writes it (provider responses -> merge_data) and the indicator process pool
+# reads it. A plain per-process dict is copy-on-write under fork, so pool workers
+# would keep a stale snapshot and every indicator would return no_data. The
+# Manager proxy is the cross-process-correct choice; see app/shared_store.py.
+_manager = Manager()
+historical_data_cache = _manager.dict()
 
 last_update = {}
 last_date = {}

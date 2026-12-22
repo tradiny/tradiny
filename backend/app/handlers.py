@@ -367,7 +367,12 @@ def send_indicator_data(
             annotations = None
     except Exception as e:
         logging.error(f"Error calculating indicator: {e}")
-        return None
+        # Return an explicit error frame instead of None: _do_indicator passes
+        # the return value to safe_send_message, and None raises "data must be
+        # str, bytes-like, or iterable" so the client receives NOTHING — the
+        # exact "indicator shows no readings" symptom. A no_data frame at least
+        # lets the frontend surface the failure.
+        return json.dumps({"type": "no_data", "id": id})
 
     df = pd.DataFrame()
     for i, output_description in enumerate(obj.outputs):

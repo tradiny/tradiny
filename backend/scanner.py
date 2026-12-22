@@ -24,6 +24,7 @@ from starlette.websockets import WebSocketState, WebSocketDisconnect
 from config import Config
 import db
 from db import search_data_entities
+from security import is_ip_address_whitelisted
 from worker_thread import Worker
 
 from app.globals import clients
@@ -51,6 +52,12 @@ class _AdmissionControl:
     repeatedly could therefore starve every other connection. This admits at
     most MAX_CONCURRENT_SCANS_PER_IP scans per IP and at most
     MAX_SCANS_PER_IP_PER_HOUR starts per IP.
+
+    Whitelisted IPs (WHITELIST_IP plus all private-range addresses — see
+    security.is_ip_address_whitelisted) bypass the caps, matching every other
+    rate limit in the app. Without this exemption a self-hosted deployment on
+    a private Docker network would be subject to limits meant for abusive
+    public clients.
     """
 
     def __init__(self) -> None:
@@ -59,6 +66,9 @@ class _AdmissionControl:
         self._starts: dict[str, list[float]] = {}
 
     async def acquire(self, client_ip: str) -> None:
+        if is_ip_address_whitelisted(client_ip, Config.WHITELIST_IP):
+            return
+
         limit = int(Config.MAX_CONCURRENT_SCANS_PER_IP)
         hourly = int(Config.MAX_SCANS_PER_IP_PER_HOUR)
         now = time.time()
