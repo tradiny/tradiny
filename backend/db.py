@@ -67,8 +67,16 @@ def populate_database(database_path):
                 "categories": indicator["categories"],
                 "library": indicator["path"].split(".")[1],
                 "columns": indicator["klass"].columns,
+                # `space` is kept alongside `default` so the backend can clamp an
+                # incoming input onto the range the indicator actually accepts
+                # (see indicator_inputs.py). Entities written before this field
+                # existed simply have no `space` and are left untouched.
                 "inputs": [
-                    {"name": i["name"], "default": i["default"]}
+                    {
+                        "name": i["name"],
+                        "default": i["default"],
+                        "space": i.get("space"),
+                    }
                     for i in indicator["klass"].inputs
                 ],
                 "outputs": [{**i} for i in indicator["klass"].outputs],

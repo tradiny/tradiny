@@ -32,14 +32,15 @@ from utils import (
     generate_method_key,
 )
 from cache import cached
+from config import Config
 from db import indicators
 from ga import calculate as ga_calculate
+from indicator_inputs import declared_inputs, validate_inputs
 from .data import update_in_cache, merge_data
 from .globals import (
     providers,
     clients,
     historical_data_cache,
-    indicator_cache,
     last_update,
     last_date,
     lock,
@@ -262,10 +263,18 @@ def _is_fresh(payload, args, kwargs):
     return True
 
 
-@cached(maxsize=2000, ttl=60 * 20, validator=_is_fresh, shared_dict=indicator_cache)
+@cached(
+    maxsize=int(Config.INDICATOR_CACHE_SIZE),
+    ttl=int(Config.INDICATOR_CACHE_TTL_SECONDS),
+    validator=_is_fresh,
+)
 def send_indicator_data(
     message_type, id, indicator, inputs, data_map, range=None, count=600
 ):
+    # Clamp inputs onto the indicator's declared space before use. A stored scan
+    # config or a hand-built MCP request can carry a value the indicator rejects
+    # (RSI's drift must be > 0), which used to raise on every call.
+    inputs = validate_inputs(inputs, declared_inputs(indicator))
 
     length = 0
     if "length" in inputs:

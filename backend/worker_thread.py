@@ -28,6 +28,10 @@ def queue_to_async(async_queue, task_queue, loop):
             break
 
 
+class QueueFull(Exception):
+    """Raised when a bounded task queue has no room for a new task."""
+
+
 class WorkerThread(threading.Thread):
     def __init__(self, task_queue: queue.Queue, i: int, process_queue):
         super().__init__()
@@ -57,8 +61,8 @@ class WorkerThread(threading.Thread):
         await self.process_queue(async_queue, self.i)
 
 
-def spawn_workers(num, process_queue):
-    task_queue = queue.Queue()
+def spawn_workers(num, process_queue, maxsize=0):
+    task_queue = queue.Queue(maxsize=maxsize)
 
     threads = []
     for i in range(num):
@@ -72,8 +76,8 @@ def spawn_workers(num, process_queue):
 class Worker:
     instances = {}
 
-    def __init__(self, key, workers, process_queue):
+    def __init__(self, key, workers, process_queue, maxsize=0):
         if key not in Worker.instances:
             Worker.instances[key] = self
 
-            self.queue = spawn_workers(workers, process_queue)
+            self.queue = spawn_workers(workers, process_queue, maxsize=maxsize)

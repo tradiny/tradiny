@@ -62,7 +62,39 @@ CONFIG_FIELDS = [
     # several concurrent scans. (The shared indicator cache is what dedupes the
     # redundant work across concurrent scans — see app/handlers.py.)
     ("INDICATOR_WORKERS", "16", "Number of dedicated indicator worker threads"),
+    (
+        "INDICATOR_CACHE_SIZE",
+        "4000",
+        "Max cached indicator results kept per worker process (0 disables)",
+    ),
+    (
+        "INDICATOR_CACHE_TTL_SECONDS",
+        str(60 * 20),
+        "Seconds an indicator result stays valid in a worker's local cache",
+    ),
     ("SCANNER_WORKERS", "10", "Number of dedicated scanner worker threads"),
+    (
+        "MAX_CONCURRENT_SCANS_PER_IP",
+        "2",
+        "Max scans running at once per IP (extra scans are rejected, not queued)",
+    ),
+    ("MAX_SCANS_PER_IP_PER_HOUR", "60", "Max scans started per IP per hour"),
+    (
+        "MAX_SCAN_CANDIDATES",
+        "2000",
+        "Max candidates a single scan will evaluate (0 = unlimited)",
+    ),
+    (
+        "SCAN_QUEUE_SIZE",
+        "100",
+        "Max queued scan tasks per worker pool (0 = unbounded)",
+    ),
+    (
+        "SCAN_BATCH_SIZE",
+        "2",
+        "Candidates fetched per websocket connection during a scan "
+        "(1 = one connection per candidate, the historical behaviour)",
+    ),
     ("MAX_REQUESTS_PER_IP_PER_HOUR", "100", "Max requests per hour per IP"),
     (
         "MAX_SIMULTANEOUS_CONNECTIONS_PER_IP",

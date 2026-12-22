@@ -11,18 +11,19 @@
 # For full details, see the LICENSE.md file in the root directory of this project.
 
 import threading
-from multiprocessing import Manager
 
 import db
 from config import Config
 
 from .fetcher import BlockingFetcher
+from .shared_store import HistoricalCache
 
 dbconn = db.create_connection(Config.DB)
 
-_manager = Manager()
-historical_data_cache = _manager.dict()
-indicator_cache = _manager.dict()
+# Plain per-process memory, not a Manager proxy. A Manager proxy pickles every
+# value on every access; these caches are read constantly on the scan path, so
+# they must stay local. See app/shared_store.py for the full rationale.
+historical_data_cache = HistoricalCache()
 
 last_update = {}
 last_date = {}

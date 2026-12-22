@@ -12,18 +12,18 @@
 
 import json
 import logging
+import threading
+import time
+from collections import Counter
 from functools import wraps
 from hashlib import sha256
-from typing import Callable, Any
-from cachetools import TTLCache, LRUCache
-import time
 from typing import Any, Callable
 
 
 def _serialize_params(*args, **kwargs) -> str:
     """
     Convert (args, kwargs) into a deterministic, hashable string.
-    Falls back to str(obj) when json can’t handle the object.
+    Falls back to str(obj) when json can't handle the object.
     """
 
     def to_jsonable(o):
@@ -40,14 +40,54 @@ def _serialize_params(*args, **kwargs) -> str:
     return sha256(payload.encode()).hexdigest()
 
 
+class _Suppressor:
+    """Collapse a repeated message into one line plus a periodic summary.
+
+    A failing indicator input (e.g. a stored scan config carrying drift=0)
+    used to emit one ERROR + one WARNING line per call, which at one failure
+    per second buried everything else in the log. Counters are per message
+    shape, so a genuinely new problem still shows up on its own line.
+    """
+
+    def __init__(self, min_interval: float = 60.0):
+        self._lock = threading.Lock()
+        self._counts: Counter = Counter()
+        self._last_summary: dict = {}
+        self._min_interval = min_interval
+
+    def record(self, key: str, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        with self._lock:
+            self._counts[key] += 1
+            last = self._last_summary.get(key, 0.0)
+            if now - last >= self._min_interval:
+                total = self._counts[key]
+                self._last_summary[key] = now
+                logging.info(
+                    "Suppressing repeated '%s' (seen %dx in the last %.0fs)",
+                    key,
+                    total,
+                    self._min_interval,
+                )
+                self._counts[key] = 0
+
+
+_suppressor = _Suppressor()
+
+
+def suppress_repeated(message_key: str) -> None:
+    """Log ``message_key`` at most once per suppressor interval."""
+    _suppressor.record(message_key)
+
+
 def cached(
     maxsize: int = 1024,
     ttl: int | None = 600,
     validator: Callable[[Any, tuple, dict], bool] | None = None,
-    shared_dict: "dict[str, Any] | None" = None,  # ← NEW PARAM
+    shared_dict: "dict[str, Any] | None" = None,
 ):
     """
-    Decorator factory (now multi-process aware):
+    Decorator factory (multi-process aware):
 
     maxsize     – max #entries
     ttl         – seconds until automatic expiry (None ⇒ infinite)
@@ -61,21 +101,16 @@ def cached(
     _MISS = object()
 
     # ---------- choose backend ----------
-    if shared_dict is None:  # ORIGINAL PATH
-        cache = (
-            TTLCache(maxsize=maxsize, ttl=ttl)
-            if ttl is not None
-            else LRUCache(maxsize=maxsize)
-        )
+    if shared_dict is None:
+        # Per-process path. Each worker keeps its own LRU, so a hit is a local
+        # dict lookup rather than an IPC round-trip to a manager process.
+        from app.shared_store import indicator_result_cache
 
         def _get(k):
-            return cache.get(k, _MISS)
+            return indicator_result_cache().get(k)
 
         def _put(k, v):
-            cache[k] = v
-
-        def _size():
-            return len(cache)
+            indicator_result_cache().put(k, v)
 
     else:  # SHARED PATH
 
@@ -107,9 +142,6 @@ def cached(
                         # Manager may be shutting down; ignore eviction
                         pass
 
-        def _size():
-            return len(shared_dict)
-
     # ------------------------------------
 
     def decorator(func):
@@ -117,15 +149,21 @@ def cached(
         def wrapper(*args, **kwargs):
             key = _serialize_params(*args, **kwargs)
             val = _get(key)
-            if val is not _MISS:
+            if val is not _MISS and val is not None:
                 try:
                     if validator is None or validator(val, args, kwargs):
                         return val  # cache hit & still valid
                 except Exception as e:
-                    logging.warning(f"Unable to validate freshness of cache: {e}")
+                    suppress_repeated(f"cache validator failed for {func.__name__}")
             # miss / invalid -------------------------------------------------------------------
             val = func(*args, **kwargs)
-            _put(key, val)
+            # Never store a failed computation. Caching None used to be
+            # indistinguishable from a miss on the next lookup: the validator
+            # ran against None, raised, and the entry was recomputed on every
+            # single call forever. Leave the slot empty instead so the next
+            # caller retries at most once per ttl.
+            if val is not None:
+                _put(key, val)
             return val
 
         return wrapper

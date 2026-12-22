@@ -17,17 +17,34 @@ from concurrent.futures import ProcessPoolExecutor, Future
 from typing import Any, Awaitable, Callable, Tuple
 from multiprocessing import Manager
 
-_shared_cache: dict[str, Any] | None = None  # will be set in each worker
+_shared_cache: dict[str, Any] | None = None  # set in each worker process
 
 
-def _init_worker(shared_cache_proxy):
-    """Executed once in every worker process – stores the proxy."""
+def _init_worker(shared_cache):
+    """Executed once in every worker process – stores the shared cache."""
     global _shared_cache
-    _shared_cache = shared_cache_proxy
+    _shared_cache = shared_cache
+    # Give this process its own indicator-result LRU. Under fork the worker
+    # inherits the parent's cache object by reference; without a reset every
+    # worker would share it and serialize on one lock.
+    from app.shared_store import reset_indicator_result_cache
+
+    reset_indicator_result_cache()
 
 
 def get_shared_cache() -> dict[str, Any]:
-    return _shared_cache
+    """The historical-candle cache as seen from *this* process.
+
+    Resolved lazily from ``app.globals`` rather than captured at import, so
+    there is exactly one cache object per process no matter which module a
+    caller reaches it through. Falls back to an empty mapping when nothing was
+    injected, so callers never see None.
+    """
+    if _shared_cache is not None:
+        return _shared_cache
+    from app.globals import historical_data_cache
+
+    return historical_data_cache
 
 
 def _run_async_func(

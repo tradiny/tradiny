@@ -32,6 +32,7 @@ from vapid import get as get_vapid_public_key
 from scanner import (
     get_queue_wrapper as get_scanner_queue_wrapper,
     trigger_worker as trigger_scanner_worker,
+    ScanQueueFull,
 )
 from security import register_request, is_request_allowed, is_ip_address_whitelisted
 
@@ -336,9 +337,29 @@ async def process_message(
 
         elif d.get("type") == "scan":
 
-            task = {"action": "scan", "settings": d, "client_id": id(websocket)}
-            logging.info(f"Adding task {task['action']} to {scanner_queue[0]}")
-            trigger_scanner_worker(scanner_queue[0], task)
+            task = {
+                "action": "scan",
+                "settings": d,
+                "client_id": id(websocket),
+                "client_ip": websocket.client.host,
+            }
+            logging.debug(f"Adding task {task['action']} to {scanner_queue[0]}")
+            try:
+                trigger_scanner_worker(scanner_queue[0], task)
+            except ScanQueueFull:
+                logging.warning("Scan rejected: scanner queue is full")
+                await safe_send_message(
+                    websocket,
+                    json.dumps(
+                        {
+                            "type": "notification",
+                            "message": (
+                                "Error: too many scans are queued. "
+                                "Wait for the current scans to finish."
+                            ),
+                        }
+                    ),
+                )
 
         elif d.get("type") == "scan_stop":
 
