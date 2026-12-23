@@ -51,6 +51,9 @@ export class CustomTickDateFormatter {
     this.strategy = (d, i, a) => "NaN"; // placeholder
     this.months = months;
     this.weekDays = weekDays;
+    // Predecessor tick of the last formatted datum. Starts as null because
+    // there is no previous tick yet; the strategies initialize it from the
+    // current tick on their first run, so they never dereference null.
     this.preD = null;
     this.preDLinear = null;
     this.textArrayWidths = (a) => {
@@ -114,6 +117,20 @@ export class CustomTickDateFormatter {
       };
       return result;
     };
+    // Resolves the predecessor of the tick being formatted. The strategies
+    // call this only when i != 0, but the first invocation of any of them can
+    // still arrive with no predecessor recorded (e.g. drawing.js formats a
+    // mid-array point with i = 1 on a fresh chart), so a null predecessor is
+    // normalized to the current tick: every "is same as previous" comparison
+    // then holds, which is the conservative baseline.
+    this.predecessorDate = (d) => (this.preD === null ? d : this.preD);
+    // Pixel distance between the current and previous tick. Without a previous
+    // tick there is no distance to compare against, so this reports +Infinity
+    // and every "does it fit" check passes.
+    this.tickPixelWidth = (dLinear) =>
+      this.preDLinear === null
+        ? Number.POSITIVE_INFINITY
+        : this.scale(dLinear) - this.scale(this.preDLinear);
     this.paddNumber = (d) => (d < 10 ? String("0" + d) : String(d));
     this.makeUTC = (d) => {
       let result = new Date(d);
@@ -199,14 +216,14 @@ export class CustomTickDateFormatter {
       let result = this.resultPrototype(d);
 
       if (i != 0) {
-        let preD = this.preD,
+        let preD = this.predecessorDate(d),
           isSameTime =
             preD.getUTCHours() == d.getUTCHours() &&
             preD.getUTCMinutes() == d.getUTCMinutes(),
           isSameMonth = preD.getUTCMonth() == d.getUTCMonth(),
           isSameDate = preD.getUTCDate() == d.getUTCDate(),
           isSameYear = preD.getUTCFullYear() == d.getUTCFullYear(),
-          tickWidth = this.scale(dLinear) - this.scale(this.preDLinear),
+          tickWidth = this.tickPixelWidth(dLinear),
           doesFit = () => result.width() < tickWidth;
 
         if (isSameYear) result.year = "";
@@ -243,14 +260,14 @@ export class CustomTickDateFormatter {
       d = d.dDate;
       let result = this.resultPrototype(d);
       if (i != 0) {
-        let preD = this.preD,
+        let preD = this.predecessorDate(d),
           isSameTime =
             preD.getUTCHours() == d.getUTCHours() &&
             preD.getUTCMinutes() == d.getUTCMinutes(),
           isSameMonth = preD.getUTCMonth() == d.getUTCMonth(),
           isSameDate = preD.getUTCDate() == d.getUTCDate(),
           isSameYear = preD.getUTCFullYear() == d.getUTCFullYear(),
-          tickWidth = this.scale(dLinear) - this.scale(this.preDLinear),
+          tickWidth = this.tickPixelWidth(dLinear),
           doesFit = () => result.width() < tickWidth;
 
         if (isSameYear) result.year = "";
@@ -312,14 +329,14 @@ export class CustomTickDateFormatter {
       let result = this.resultPrototype(d);
 
       if (i != 0) {
-        let preD = this.preD,
+        let preD = this.predecessorDate(d),
           isSameTime =
             preD.getUTCHours() == d.getUTCHours() &&
             preD.getUTCMinutes() == d.getUTCMinutes(),
           isSameMonth = preD.getUTCMonth() == d.getUTCMonth(),
           isSameDate = preD.getUTCDate() == d.getUTCDate(),
           isSameYear = preD.getUTCFullYear() == d.getUTCFullYear(),
-          tickWidth = this.scale(dLinear) - this.scale(this.preDLinear),
+          tickWidth = this.tickPixelWidth(dLinear),
           doesFit = () => result.width() < tickWidth;
 
         if (isSameYear) result.year = "";

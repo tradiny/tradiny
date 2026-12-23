@@ -1,4 +1,4 @@
-FROM node:20 AS frontend-builder
+FROM node:26 AS frontend-builder
 
 WORKDIR /app/frontend
 
@@ -10,7 +10,7 @@ COPY frontend/ .
 
 RUN npm run build
 
-FROM python:3.14-slim AS backend
+FROM python:3.15-slim AS backend
 
 ARG POPULATE=false
 

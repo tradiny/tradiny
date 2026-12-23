@@ -15,18 +15,32 @@
 export class Utils {
   static canvas = document.createElement("canvas");
 
+  // Turns a wire date string into a Date whose local-time fields are the
+  // wall-clock fields of that string. The chart reads those fields back
+  // through the UTC accessors (see CustomTickDateFormatter.makeUTC), so the
+  // parse must not apply a timezone shift of its own.
+  // Accepts "YYYY-MM-DD HH:MM:SS", "YYYY-MM-DDTHH:MM:SS[.sss][Z|+HH:MM]"
+  // and anything Date can parse; returns null rather than undefined when the
+  // string carries no date, so callers get one falsy value to check for.
   static toDate(d) {
-    const ds = d.split(/-|\s|:/);
-    if (ds.length === 6) {
+    if (typeof d !== "string") {
+      return null;
+    }
+    const parts = d.match(
+      /^(\d{4})-(\d{1,2})-(\d{1,2})[T ](\d{1,2}):(\d{2})(?::(\d{2}))?/,
+    );
+    if (parts) {
       return new Date(
-        parseInt(ds[0], 10),
-        parseInt(ds[1], 10) - 1,
-        parseInt(ds[2], 10),
-        parseInt(ds[3], 10),
-        parseInt(ds[4], 0),
-        parseInt(ds[5], 10),
+        Number(parts[1]),
+        Number(parts[2]) - 1,
+        Number(parts[3]),
+        Number(parts[4]),
+        Number(parts[5]),
+        parts[6] ? Number(parts[6]) : 0,
       );
     }
+    const parsed = new Date(d);
+    return isNaN(parsed.getTime()) ? null : parsed;
   }
 
   static toAlphanumeric(name) {
