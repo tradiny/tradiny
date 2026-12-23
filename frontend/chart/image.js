@@ -13,7 +13,7 @@
  */
 
 import * as d3 from "d3";
-import * as fc from "d3fc";
+import * as fc from "../vendor/d3fc";
 
 export class ImageHandler {
   constructor(chart) {

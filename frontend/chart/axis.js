@@ -12,7 +12,7 @@
  * For full details, see the LICENSE.md file in the root directory of this project.
  */
 
-import * as fc from "d3fc";
+import * as fc from "../vendor/d3fc";
 
 import { Utils } from "./utils.js";
 import { CustomTickDateFormatter } from "./customtickformatter.js";

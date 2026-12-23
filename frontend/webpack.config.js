@@ -29,10 +29,6 @@ const copyPatterns = [
     to: "js/blueimp-tmpl.min.js",
   },
   { from: "node_modules/d3/dist/d3.min.js", to: "js/d3.min.js" },
-  {
-    from: "node_modules/d3fc/packages/d3fc/build/d3fc.min.js",
-    to: "js/d3fc.min.js",
-  },
   { from: "favicon.ico", to: "favicon.ico" },
 ];
 
@@ -116,7 +112,6 @@ module.exports = {
   externals: {
     tmpl: "tmpl",
     d3: "d3",
-    d3fc: "fc",
   },
   mode: isProduction ? "production" : "development",
 };
