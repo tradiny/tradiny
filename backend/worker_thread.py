@@ -10,14 +10,23 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import asyncio
+import logging
 import queue
 import threading
+from collections.abc import Awaitable, Callable
+from typing import Any, ClassVar, Generic, TypeVar, override
 
 import db
 
+T = TypeVar("T")
 
-def queue_to_async(async_queue, task_queue, loop):
+
+def queue_to_async(
+    async_queue: asyncio.Queue[T], task_queue: queue.Queue[T], loop: asyncio.AbstractEventLoop
+) -> None:
     while True:
         try:
             task = task_queue.get()  # blocking get
@@ -32,15 +41,23 @@ class QueueFull(Exception):
     """Raised when a bounded task queue has no room for a new task."""
 
 
-class WorkerThread(threading.Thread):
-    def __init__(self, task_queue: queue.Queue, i: int, process_queue):
+# The per-worker task processor: consumes tasks from the asyncio queue until the
+# worker is told to stop (or raises, which ends the worker).
+TaskProcessor = Callable[[asyncio.Queue[T], int], Awaitable[None]]
+
+
+class WorkerThread(threading.Thread, Generic[T]):
+    def __init__(
+        self, task_queue: queue.Queue[T], i: int, process_queue: TaskProcessor[T]
+    ):
         super().__init__()
         self.loop = asyncio.new_event_loop()
         self.task_queue = task_queue
         self.i = i
         self.process_queue = process_queue
 
-    def run(self):
+    @override
+    def run(self) -> None:
         asyncio.set_event_loop(self.loop)
         try:
             self.loop.run_until_complete(self.main())
@@ -48,9 +65,9 @@ class WorkerThread(threading.Thread):
             self.loop.close()
             asyncio.set_event_loop(None)
 
-    async def main(self):
+    async def main(self) -> None:
         # Create asyncio queue
-        async_queue = asyncio.Queue()
+        async_queue: asyncio.Queue[T] = asyncio.Queue()
 
         # Create a new thread that will block on get() calls on the task_queue.
         threading.Thread(
@@ -61,10 +78,12 @@ class WorkerThread(threading.Thread):
         await self.process_queue(async_queue, self.i)
 
 
-def spawn_workers(num, process_queue, maxsize=0):
-    task_queue = queue.Queue(maxsize=maxsize)
+def spawn_workers(
+    num: int, process_queue: TaskProcessor[T], maxsize: int = 0
+) -> tuple[queue.Queue[T], list[WorkerThread[T]]]:
+    task_queue: queue.Queue[T] = queue.Queue(maxsize=maxsize)
 
-    threads = []
+    threads: list[WorkerThread[T]] = []
     for i in range(num):
         worker_thread = WorkerThread(task_queue, i, process_queue)
         threads.append(worker_thread)
@@ -73,10 +92,18 @@ def spawn_workers(num, process_queue, maxsize=0):
     return task_queue, threads
 
 
-class Worker:
-    instances = {}
+class Worker(Generic[T]):
+    # Class-level registry keyed by worker name. Generic classes cannot expose
+    # a class-level generic attribute, so the value type is pinned here.
+    instances: ClassVar[dict[str, "Worker[Any]"]] = {}
 
-    def __init__(self, key, workers, process_queue, maxsize=0):
+    def __init__(
+        self,
+        key: str,
+        workers: int,
+        process_queue: TaskProcessor[T],
+        maxsize: int = 0,
+    ):
         if key not in Worker.instances:
             Worker.instances[key] = self
 

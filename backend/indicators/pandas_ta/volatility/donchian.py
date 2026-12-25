@@ -43,7 +43,8 @@ class DONCHIAN(Indicator):
         },
     ]
 
-    def calc(self, data, lower_length, upper_length):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], lower_length: str | int | float, upper_length: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

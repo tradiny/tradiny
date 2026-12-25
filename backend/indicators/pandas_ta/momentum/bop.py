@@ -36,7 +36,8 @@ class BOP(Indicator):
 
     outputs = [{"name": "BOP", "y_axis": "bop", "type": "line", "color": "green"}]
 
-    def calc(self, data, percentage):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], percentage: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

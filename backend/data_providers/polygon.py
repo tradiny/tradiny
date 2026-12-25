@@ -10,21 +10,27 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import threading
 import re
 from datetime import datetime, timedelta, timezone
 import logging
+from collections.abc import Iterator
+from typing import Any, cast, override
 
 from polygon import RESTClient
 from polygon import WebSocketClient
-from typing import List
+from polygon.rest.models import Agg, Ticker
+from polygon.websocket.models import EquityAgg, WebSocketMessage
 
+from app_types import BarRecord, Datapoint, ProviderMessage
 from provider import Provider
 from config import Config
 
 
 class PolygonProvider(Provider):
-    interval_map = {
+    interval_map: dict[str, dict[str, object]] = {
         "1m": {"timespan": "minute", "multiplier": 1},
         "3m": {"timespan": "minute", "multiplier": 3},
         "5m": {"timespan": "minute", "multiplier": 5},
@@ -41,7 +47,7 @@ class PolygonProvider(Provider):
         "1w": {"timespan": "week", "multiplier": 1},
         "1M": {"timespan": "month", "multiplier": 1},
     }
-    intervals_date_formats = {
+    intervals_date_formats: dict[str, str] = {
         "1m": "%Y-%m-%d %H:%M:00",
         "3m": "%Y-%m-%d %H:%M:00",
         "5m": "%Y-%m-%d %H:%M:00",
@@ -61,50 +67,57 @@ class PolygonProvider(Provider):
     }
     key = "polygon_io"
     type = "candlestick"
-    client = "not initialized"
-    twm = "not initialized"
+    # Dead attrs kept from the pre-thread-local era; the actual REST client is
+    # cached per-thread in _get_rest_client(). Typed to document they hold no
+    # real client object.
+    client: str = "not initialized"
+    twm: str = "not initialized"
     lock = threading.Lock()
-    ws_clients = {}  # Maps (symbol, interval) to list of clients
-    streams = {}  # Maps (symbol, interval) to stream
-    streams_started_at = {}
-    streams_stopped_at = {}
-    streams_scheduled = {}
-    symbol_intervals_map = {}
-    cache = {}
+    ws_clients: dict[tuple[str, str], list[int]] = {}  # (symbol, interval) -> clients
+    streams: dict[tuple[str, str], str] = {}  # (symbol, interval) -> stream channel
+    streams_started_at: dict[tuple[str, str], datetime] = {}
+    streams_stopped_at: dict[tuple[str, str], datetime] = {}
+    streams_scheduled: dict[tuple[str, str], bool] = {}
+    symbol_intervals_map: dict[str, list[str]] = {}
+    cache: dict[tuple[str, str], BarRecord] = {}
+    wsclient: WebSocketClient
     _thread_local = threading.local()
 
-    def init(self):
+    @override
+    def init(self) -> None:
         PolygonProvider.wsclient = WebSocketClient(
             api_key=Config.POLYGON_IO_API_KEY, feed="delayed.polygon.io"
         )
 
         # approach taken from the Polygon examples
         # https://github.com/polygon-io/client-python/blob/master/examples/websocket/stocks-ws_extra.py
-        def run_wsclient():
+        def run_wsclient() -> None:
             PolygonProvider.wsclient.run(self.handle_msg)
 
         wsclient_thread = threading.Thread(target=run_wsclient)
         wsclient_thread.start()
 
-    def _get_rest_client(self):
-        if not hasattr(PolygonProvider._thread_local, "client"):
-            PolygonProvider._thread_local.client = RESTClient(
-                api_key=Config.POLYGON_IO_API_KEY
-            )
-        return PolygonProvider._thread_local.client
+    def _get_rest_client(self) -> RESTClient:
+        client: RESTClient | None = cast(
+            "RESTClient | None", getattr(PolygonProvider._thread_local, "client", None)
+        )
+        if client is None:
+            client = RESTClient(api_key=Config.POLYGON_IO_API_KEY)
+            PolygonProvider._thread_local.client = client
+        return client
 
-    def get_dataset(self):
-        tickers = []
+    def get_dataset(self) -> list[dict[str, Any]]:  # no-any: catalog rows are the provider-defined JSON shape stored verbatim in the data_entities table
+        tickers: list[dict[str, Any]] = []  # no-any: catalog rows are the provider-defined JSON shape stored verbatim in the data_entities table
         client = self._get_rest_client()
 
-        def to_ticker(t):
+        def to_ticker(t: Ticker) -> dict[str, Any]:  # no-any: catalog rows are the provider-defined JSON shape stored verbatim in the data_entities table
             return {
                 "source": PolygonProvider.key,
                 "source_label": t.primary_exchange,
                 "name": t.ticker,
                 "name_label": t.name,
                 "type": PolygonProvider.type,
-                "categories": [t.market.capitalize()],
+                "categories": [(t.market or "").capitalize()],
                 "intervals": [
                     "1m",
                     "3m",
@@ -123,11 +136,11 @@ class PolygonProvider(Provider):
                     "1M",
                 ],
                 "outputs": [
-                    {"name": f"open", "y_axis": f"price"},
-                    {"name": f"high", "y_axis": f"price"},
-                    {"name": f"low", "y_axis": f"price"},
-                    {"name": f"close", "y_axis": f"price"},
-                    {"name": f"volume", "y_axis": f"volume"},
+                    {"name": "open", "y_axis": "price"},
+                    {"name": "high", "y_axis": "price"},
+                    {"name": "low", "y_axis": "price"},
+                    {"name": "close", "y_axis": "price"},
+                    {"name": "volume", "y_axis": "volume"},
                 ],
             }
 
@@ -136,7 +149,7 @@ class PolygonProvider(Provider):
 
         logging.info("Started fetching tickers from Polygon.")
 
-        markets = {
+        markets: dict[str, dict[str, Any]] = {  # no-any: heterogeneous filter params unpacked as **kwargs into an untyped REST client
             "options": {
                 "params": {"market": "options"},
                 "message": "Fetching options.",
@@ -156,14 +169,22 @@ class PolygonProvider(Provider):
         for key, value in markets.items():
             if key in data:
                 logging.info(f'{value["message"]}')
-                for t in client.list_tickers(limit=limit, **value["params"]):
-                    tickers.append(to_ticker(t))
+                # list_tickers kwargs are heterogeneous JSON filter fields;
+                # the call-site cast pins them to the library's signature.
+                for t in client.list_tickers(
+                    limit=limit,
+                    **cast(dict[str, Any], value["params"]),  # no-any: heterogeneous filter params unpacked as **kwargs into an untyped REST client
+                ):
+                    # list_tickers is annotated Iterator[Ticker] | HTTPResponse;
+                    # iterating yields Ticker (the HTTPResponse branch is only
+                    # reached with raw=True, which we do not use).
+                    tickers.append(to_ticker(cast(Ticker, t)))
 
         logging.info("Done fetching tickers from Polygon.")
         return tickers
 
-    def format_datapoint(self, ticker, interval, k):
-        return {
+    def format_datapoint(self, ticker: str, interval: str, k: BarRecord) -> Datapoint:
+        d: Datapoint = {
             "date": k["date"],
             f"{PolygonProvider.key}-{ticker}-{interval}-open": k["open"],
             f"{PolygonProvider.key}-{ticker}-{interval}-high": k["high"],
@@ -171,8 +192,9 @@ class PolygonProvider(Provider):
             f"{PolygonProvider.key}-{ticker}-{interval}-close": k["close"],
             f"{PolygonProvider.key}-{ticker}-{interval}-volume": k["volume"],
         }
+        return d
 
-    def interval_date(self, interval, date_str):
+    def interval_date(self, interval: str, date_str: str) -> str:
 
         date = datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S").replace(
             tzinfo=timezone.utc
@@ -197,7 +219,15 @@ class PolygonProvider(Provider):
 
         return date_str
 
-    def get_history(self, ticker, interval, start_time_query, end_time_query, count):
+    @override
+    async def get_history(
+        self,
+        ticker: str,
+        interval: str,
+        start_time_query: str,
+        end_time_query: str,
+        count: int,
+    ) -> list[Datapoint]:
         f = datetime.strptime(
             self.interval_date(interval, start_time_query), "%Y-%m-%d %H:%M:%S"
         ).replace(tzinfo=timezone.utc)
@@ -209,36 +239,39 @@ class PolygonProvider(Provider):
                 tzinfo=timezone.utc
             )
 
-        def to_dict(a):
-            date = datetime.fromtimestamp(a.timestamp / 1000, timezone.utc).strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
+        def to_dict(a: Agg) -> BarRecord:
+            date = datetime.fromtimestamp(
+                cast(int, a.timestamp) / 1000, timezone.utc
+            ).strftime("%Y-%m-%d %H:%M:%S")
             return {
                 "date": date,
-                "open": a.open,
-                "high": a.high,
-                "low": a.low,
-                "close": a.close,
-                "volume": a.volume,
+                "open": cast(float, a.open),
+                "high": cast(float, a.high),
+                "low": cast(float, a.low),
+                "close": cast(float, a.close),
+                "volume": cast(float, a.volume),
             }
 
         client = self._get_rest_client()
 
+        # list_aggs is annotated Iterator[Agg] | HTTPResponse; iterating yields
+        # Agg (the HTTPResponse branch is only reached with raw=True).
+        aggs = client.list_aggs(
+            ticker,
+            cast(int, PolygonProvider.interval_map[interval]["multiplier"]),
+            cast(str, PolygonProvider.interval_map[interval]["timespan"]),
+            int(f.timestamp() * 1000),
+            int(t.timestamp() * 1000),
+            adjusted=True,
+            sort="asc",
+            limit=50000,
+        )
         return [
             self.format_datapoint(ticker, interval, to_dict(a))
-            for a in client.list_aggs(
-                ticker,
-                PolygonProvider.interval_map[interval]["multiplier"],
-                PolygonProvider.interval_map[interval]["timespan"],
-                int(f.timestamp() * 1000),
-                int(t.timestamp() * 1000),
-                adjusted=True,
-                sort="asc",
-                limit=50000,
-            )
+            for a in cast(Iterator[Agg], aggs)
         ]
 
-    def update_symbol_intervals_map(self):
+    def update_symbol_intervals_map(self) -> None:
 
         for k in PolygonProvider.ws_clients.keys():
             s, i = k
@@ -249,7 +282,8 @@ class PolygonProvider(Provider):
             if i not in PolygonProvider.symbol_intervals_map[s]:
                 PolygonProvider.symbol_intervals_map[s].append(i)
 
-    def start_streaming(self, ws_client, symbol, interval):
+    @override
+    async def start_streaming(self, ws_client: int | None, symbol: str, interval: str) -> None:
 
         try:
 
@@ -276,14 +310,32 @@ class PolygonProvider(Provider):
         except Exception as e:
             logging.error(f"Failed to start stream {(symbol, interval)}: {e}")
 
-    def handle_msg(self, msgs):
+    def handle_msg(self, msgs: list[WebSocketMessage]) -> None:
         for m in msgs:
-            symbol = m.symbol
-            open = m.open
-            close = m.close
-            high = m.high
-            low = m.low
-            volume = m.volume
+            # The provider subscribes to the "A" channel (see start_streaming),
+            # so the client hands us EquityAggs; the library's parse() also
+            # yields trades/quotes/etc. that lack these fields, and those are
+            # skipped rather than crashing the stream thread.
+            if not isinstance(m, EquityAgg):
+                continue
+            # EquityAgg's own annotations are Optional[...] but they are always
+            # populated for agg events; a missing field is a protocol violation.
+            if (
+                m.symbol is None
+                or m.open is None
+                or m.close is None
+                or m.high is None
+                or m.low is None
+                or m.volume is None
+                or m.start_timestamp is None
+            ):
+                continue
+            symbol: str = m.symbol
+            open_price: float = m.open
+            close: float = m.close
+            high: float = m.high
+            low: float = m.low
+            volume: float = m.volume
             date = datetime.fromtimestamp(m.start_timestamp / 1000, timezone.utc)
 
             if symbol in PolygonProvider.symbol_intervals_map:
@@ -299,23 +351,21 @@ class PolygonProvider(Provider):
                         if (symbol, interval) not in PolygonProvider.cache:
                             PolygonProvider.cache[(symbol, interval)] = {}
 
+                        cached = PolygonProvider.cache[(symbol, interval)]
                         if (
-                            "date" in PolygonProvider.cache[(symbol, interval)]
-                            and _date
-                            == PolygonProvider.cache[(symbol, interval)]["date"]
+                            "date" in cached
+                            and _date == cached["date"]
                         ):
-                            if high > PolygonProvider.cache[(symbol, interval)]["high"]:
-                                PolygonProvider.cache[(symbol, interval)]["high"] = high
-                            if low < PolygonProvider.cache[(symbol, interval)]["low"]:
-                                PolygonProvider.cache[(symbol, interval)]["low"] = low
-                            PolygonProvider.cache[(symbol, interval)]["close"] = close
-                            PolygonProvider.cache[(symbol, interval)][
-                                "volume"
-                            ] += volume
+                            if high > cast(float, cached["high"]):
+                                cached["high"] = high
+                            if low < cast(float, cached["low"]):
+                                cached["low"] = low
+                            cached["close"] = close
+                            cached["volume"] = cast(float, cached["volume"]) + volume
                         else:
                             PolygonProvider.cache[(symbol, interval)] = {
                                 "date": _date,
-                                "open": open,
+                                "open": open_price,
                                 "high": high,
                                 "low": low,
                                 "close": close,
@@ -337,7 +387,8 @@ class PolygonProvider(Provider):
                             }
                         )
 
-    def on_close(self, ws_client, symbol, interval):
+    @override
+    async def on_close(self, ws_client: int, symbol: str, interval: str) -> None:
 
         with PolygonProvider.lock:
             if (symbol, interval) in PolygonProvider.ws_clients:
@@ -365,7 +416,8 @@ class PolygonProvider(Provider):
 
                         PolygonProvider.wsclient.unsubscribe(stream)
 
-    def no_update(self, symbol, interval):
+    @override
+    async def no_update(self, symbol: str, interval: str) -> None:
         logging.info(f"No update for {symbol} {interval}, restarting...")
 
         if (symbol, interval) in PolygonProvider.streams:
@@ -377,4 +429,4 @@ class PolygonProvider(Provider):
             )
             PolygonProvider.wsclient.unsubscribe(stream)
 
-        self.start_streaming(None, symbol, interval)
+        await self.start_streaming(None, symbol, interval)

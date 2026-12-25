@@ -51,7 +51,8 @@ class TSIGNALS(Indicator):
         # },
     ]
 
-    def calc(self, data, as_bool, trend_reset, trend_offset, drift):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], as_bool: str | int | float, trend_reset: str | int | float, trend_offset: str | int | float, drift: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

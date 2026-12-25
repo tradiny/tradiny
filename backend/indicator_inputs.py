@@ -23,24 +23,26 @@ this boundary keeps a bad stored config from becoming a per-call failure.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import cast
+
+from app_types import IndicatorInput, IndicatorInputDescriptor
 
 from cache import suppress_repeated
 
 
-def _as_number(value: Any) -> float | None:
+def _as_number(value: object) -> float | None:
     try:
-        return float(value)
+        return float(cast(str | float | int, value))
     except (TypeError, ValueError):
         return None
 
 
-def _is_whole(value: Any) -> bool:
+def _is_whole(value: object) -> bool:
     number = _as_number(value)
     return number is not None and float(number).is_integer()
 
 
-def declared_inputs(indicator: dict) -> list | None:
+def declared_inputs(indicator: object) -> list[IndicatorInputDescriptor] | None:
     """The indicator's input descriptors, from whichever copy is available.
 
     Three shapes reach this layer: a DB-sourced entity carrying
@@ -50,6 +52,9 @@ def declared_inputs(indicator: dict) -> list | None:
     ``space`` (the DB copy may predate it).
     """
     if not isinstance(indicator, dict):
+        # Defensive: the signature types indicator as dict[str, Any], but this
+        # module is also called from paths that pass an indicator class or a
+        # non-dict entity, so keep the runtime guard.
         return None
 
     klass = indicator.get("klass")
@@ -70,7 +75,9 @@ def declared_inputs(indicator: dict) -> list | None:
     return None
 
 
-def validate_inputs(inputs: dict, declared: list | None) -> dict:
+def validate_inputs(
+    inputs: dict[str, IndicatorInput], declared: list[IndicatorInputDescriptor] | None
+) -> dict[str, IndicatorInput]:
     """Return a copy of ``inputs`` coerced onto each input's declared space.
 
     ``declared`` is the indicator's ``inputs`` list of
@@ -78,17 +85,19 @@ def validate_inputs(inputs: dict, declared: list | None) -> dict:
     untouched, and an indicator that declares no space is left as-is, so this
     is safe to call on every request.
     """
-    if not declared:
+    if declared is None or not declared:
         return inputs
     if not isinstance(inputs, dict):
+        # Defensive: every caller passes a dict, but the signature allows
+        # Mapping-like inputs; keep the guard rather than trust the type.
         return inputs
 
-    validated = {}
+    validated: dict[str, IndicatorInput] = {}
     changed = False
 
     for name, value in inputs.items():
         descriptor = next(
-            (d for d in declared if isinstance(d, dict) and d.get("name") == name),
+            (d for d in declared if d.get("name") == name),
             None,
         )
         if descriptor is None:
@@ -113,14 +122,13 @@ def validate_inputs(inputs: dict, declared: list | None) -> dict:
     # report as "indicators show no readings"). Supplying defaults here keeps
     # calc() callable no matter how incomplete the request is.
     for descriptor in declared:
-        if not isinstance(descriptor, dict):
-            continue
-        name = descriptor.get("name")
-        if name is None or name in validated:
+        name = cast(str, descriptor.get("name"))
+        if name in validated:
             continue
         default = descriptor.get("default")
         if isinstance(default, (list, tuple)) and default:
-            validated[name] = default[0]
+            first: IndicatorInput = cast(IndicatorInput, default[0])
+            validated[name] = first
             changed = True
             logging.debug(
                 "Filled missing indicator input %r with its default %r",
@@ -134,7 +142,9 @@ def validate_inputs(inputs: dict, declared: list | None) -> dict:
     return validated
 
 
-def _coerce(value: Any, space: Any, descriptor: dict) -> Any:
+def _coerce(
+    value: IndicatorInput, space: object, descriptor: IndicatorInputDescriptor
+) -> IndicatorInput:
     """Map ``value`` onto ``space``: nearest allowed value, else the default."""
     if not isinstance(space, (list, tuple)) or not space:
         return value
@@ -146,7 +156,7 @@ def _coerce(value: Any, space: Any, descriptor: dict) -> Any:
     # Integer-valued spaces describe counts/flags. A float that is not a whole
     # number has no meaningful nearest neighbour for e.g. `length`, so fall
     # back to the declared default rather than guessing.
-    nearest = min(space, key=lambda allowed: abs(_as_number(allowed) - number))
+    nearest = min(space, key=lambda allowed: abs((_as_number(allowed) or 0.0) - number))
     nearest_number = _as_number(nearest)
     if nearest_number is None:
         return value
@@ -155,7 +165,5 @@ def _coerce(value: Any, space: Any, descriptor: dict) -> Any:
     if is_int_space and not float(number).is_integer():
         default = descriptor.get("default")
         if isinstance(default, (list, tuple)) and default:
-            return default[0]
-        return nearest
-
-    return nearest
+            return cast(IndicatorInput, default[0])
+    return cast(IndicatorInput, nearest)

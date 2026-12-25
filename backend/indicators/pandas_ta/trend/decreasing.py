@@ -36,7 +36,8 @@ class DECREASING(Indicator):
         }
     ]
 
-    def calc(self, data, length, strict, as_int):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], length: str | int | float, strict: str | int | float, as_int: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

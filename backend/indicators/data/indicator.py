@@ -10,7 +10,13 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
+from collections.abc import Callable
 from datetime import datetime, timedelta
+from typing import cast
+
+import numpy as np
 
 from indicators.data.serializable import Serializable
 from indicators.data.plottable import Plottable
@@ -18,33 +24,48 @@ from indicators.data.plottable import Plottable
 
 class Indicator(Serializable, Plottable):
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.initialized = False
 
-    def set_log(self, log):
+    def set_log(self, log: Callable[[str], None]) -> None:
         self.log = log
 
-    def safe_calc(self, *args, **kwargs):
+    def safe_calc(
+        self, *args: object, **kwargs: object
+    ) -> list[list[list[str | float]]]:
         try:
-            return self.calc(*args, **kwargs)
+            return cast(list[list[list[str | float]]], self.calc(*args, **kwargs))
         except Exception as e:
             self.log(
                 "Error exception in indicator %s: %s, returning NaNs..."
                 % (self.name, str(e))
             )
 
-            ohlc_data = args[0] if len(args) >= 1 else None
+            ohlc_data: np.ndarray[tuple[int, ...], np.dtype[np.generic]] | None = None
+            if len(args) >= 1:
+                ohlc_data = cast(
+                    "np.ndarray[tuple[int, ...], np.dtype[np.generic]]", args[0]
+                )
             if ohlc_data is None and "ohlc_data" in kwargs:
-                ohlc_data = kwargs["ohlc_data"]
+                ohlc_data = cast(
+                    "np.ndarray[tuple[int, ...], np.dtype[np.generic]]",
+                    kwargs["ohlc_data"],
+                )
+            if ohlc_data is None:
+                raise ValueError("safe_calc: no OHLC data available")
             return self.calc_nan(ohlc_data)
 
-    def calc_nan(self, ohlc_data):
-        ret = []
+    def calc_nan(
+        self, ohlc_data: np.ndarray[tuple[int, ...], np.dtype[np.generic]]
+    ) -> list[list[list[str | float]]]:
+        ret: list[list[list[str | float]]] = []
         for o in range(len(self.outputs)):
             ret.append([[d[0], float("nan")] for d in ohlc_data])
         return ret
 
-    def get_interval_from_ohlc_data(self, ohlc_data):
+    def get_interval_from_ohlc_data(
+        self, ohlc_data: np.ndarray[tuple[int, ...], np.dtype[np.generic]]
+    ) -> str:
         detected_intervals = []
         trials = 5
 
@@ -56,13 +77,17 @@ class Indicator(Serializable, Plottable):
             detected_intervals.append(
                 self._get_interval_from_last_two_datapoints(t1, t2)
             )
-        most_common_string = lambda lst: max(set(lst), key=lst.count)
+        most_common_string: Callable[[list[str]], str] = lambda lst: max(
+            set(lst), key=lst.count
+        )
         return most_common_string(detected_intervals)
 
-    def _get_interval_from_last_two_datapoints(self, p1, p2):
-        if type(p1) is str:
+    def _get_interval_from_last_two_datapoints(
+        self, p1: str | datetime, p2: str | datetime
+    ) -> str:
+        if isinstance(p1, str):
             p1 = datetime.strptime(p1, "%Y-%m-%d %H:%M:%S")
-        if type(p2) is str:
+        if isinstance(p2, str):
             p2 = datetime.strptime(p2, "%Y-%m-%d %H:%M:%S")
         diff = p2 - p1
         if timedelta(seconds=45) < diff and diff < timedelta(seconds=75):

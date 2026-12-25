@@ -10,28 +10,33 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 from datetime import datetime, timedelta, timezone
 import threading
 from collections import deque
+from typing import Any, Callable, override
 
 
 import time
 import re
 import logging
 
+from app_types import BarRecord, Datapoint, ProviderMessage
+from db import Dataset
 from provider import Provider
 from config import Config
 
 import os
 
 
-def replace_non_alphanumeric(text):
+def replace_non_alphanumeric(text: str) -> str:
     # Use regex to replace all non-alphanumeric characters with '-'
     result = re.sub(r"[^a-zA-Z0-9]", "-", text)
     return result
 
 
-def clean_header(filepath, date_column, lines_to_check=300):
+def clean_header(filepath: str, date_column: str, lines_to_check: int = 300) -> list[str]:
     with open(filepath, "r", encoding="utf-8") as f:
         header = f.readline().strip().split(",")
 
@@ -79,13 +84,18 @@ class CSVProvider(Provider):
     key = "csv"
     type = "line"
     lock = threading.Lock()
-    ws_clients = {}  # Maps (symbol, interval) to list of clients
+    ws_clients: dict[tuple[str, str], list[int]] = {}  # (symbol, interval) -> clients
+
+    folderpath: str
+    date_column: str
+    date_column_formatter: Callable[[str], str]
+    cache: dict[tuple[str, str], list[tuple[int, str]]]
 
     def __init__(self):
 
         if Config.CSV_DATE_COLUMN_FORMATTER == "ISO-8601":
 
-            def _(d):
+            def _(d: str) -> str:
                 try:
                     datetime_object = datetime.strptime(d, "%Y-%m-%dT%H:%M:%S.%fZ")
                     return datetime_object.strftime("%Y-%m-%d %H:%M:%S")
@@ -96,7 +106,7 @@ class CSVProvider(Provider):
 
         else:
 
-            def _(d):
+            def _(d: str) -> str:
                 return d
 
             date_column_formatter = _
@@ -109,10 +119,11 @@ class CSVProvider(Provider):
 
         super().__init__()
 
-    def init(self):
+    @override
+    def init(self) -> None:
         pass
 
-    def get_csv_files(self):
+    def get_csv_files(self) -> list[str]:
         csv_files = []
         for root, dirs, files in os.walk(self.folderpath):
             for file in files:
@@ -120,7 +131,7 @@ class CSVProvider(Provider):
                     csv_files.append(os.path.join(root, file))
         return csv_files
 
-    def get_dataset(self):
+    def get_dataset(self) -> Dataset:
 
         dataset = []
 
@@ -168,7 +179,7 @@ class CSVProvider(Provider):
 
         return dataset
 
-    def schedule_message(self, delay, message):
+    def schedule_message(self, delay: float, message: ProviderMessage) -> None:
         def delayed_execution():
             time.sleep(delay)
             self.respond(message)
@@ -176,14 +187,18 @@ class CSVProvider(Provider):
         thread = threading.Thread(target=delayed_execution)
         thread.start()
 
-    def no_update(self, symbol, interval):
+    @override
+    async def no_update(self, symbol: str, interval: str) -> None:
         pass
 
-    def start_streaming(self, ws_client, name, interval):
+    @override
+    async def start_streaming(self, ws_client: int, name: str, interval: str) -> None:
         pass
 
-    def format_datapoint(self, name, interval, k, file_path):
-        d = {"date": k["date"]}
+    def format_datapoint(
+        self, name: list[str], interval: str, k: BarRecord, file_path: str
+    ) -> Datapoint:
+        d: Datapoint = {"date": k["date"]}
         for c, _ in k.items():
             if len(name) == 1:
                 d[f"{CSVProvider.key}-{name[0]}-{interval}-{c}"] = k[c]
@@ -193,7 +208,7 @@ class CSVProvider(Provider):
 
         return d
 
-    def find_filepath_by_name(self, directory, name):
+    def find_filepath_by_name(self, directory: str, name: str) -> str | None:
         """Find file path based on the processed name."""
         csv_files = self.get_csv_files()
         for filepath in csv_files:
@@ -215,9 +230,20 @@ class CSVProvider(Provider):
                     return filepath
         return None
 
-    def get_history(self, name, interval, start_time_query, end_time_query, count=300):
-        name = name.split("__")
-        file_path = self.find_filepath_by_name(self.folderpath, name[0])
+    @override
+    async def get_history(
+        self,
+        name: str,
+        interval: str,
+        start_time_query: str,
+        end_time_query: str,
+        count: int = 300,
+    ) -> list[Datapoint]:
+        name_parts = name.split("__")
+        file_path = self.find_filepath_by_name(self.folderpath, name_parts[0])
+        if file_path is None:
+            logging.error(f"CSV file not found for name '{name}'")
+            return []
 
         try:
             new_klines = self.read_last_n_lines_with_date_filter(
@@ -231,26 +257,29 @@ class CSVProvider(Provider):
             )
         except Exception as e:
             logging.error(f"Error {e}")
+            new_klines = []
 
         new_klines = [
-            self.format_datapoint(name, interval, k, file_path) for k in new_klines
+            self.format_datapoint(name_parts, interval, k, file_path)
+            for k in new_klines
         ]
 
         return new_klines
 
-    def on_close(self, ws_client, name, interval):
+    @override
+    async def on_close(self, ws_client: int, name: str, interval: str) -> None:
         pass
 
     def read_last_n_lines_with_date_filter(
         self,
-        file_path,
-        n_lines,
-        skip_lines=0,
-        date_column="",
-        date_column_formatter=lambda x: x,
-        start_time_query="",
-        end_time_query="",
-    ):
+        file_path: str,
+        n_lines: int,
+        skip_lines: int = 0,
+        date_column: str = "",
+        date_column_formatter: Callable[[str], str] = lambda x: x,
+        start_time_query: str = "",
+        end_time_query: str = "",
+    ) -> list[Datapoint]:
         cache_key = (file_path, date_column)
 
         if cache_key not in self.cache:
@@ -279,6 +308,7 @@ class CSVProvider(Provider):
                     return idx
             return -1
 
+        start_pointer = 0
         with open(file_path, "rb") as f:
             if valid_pointer is None:
                 f.seek(0, os.SEEK_END)
@@ -331,7 +361,7 @@ class CSVProvider(Provider):
                         date_str = columns[date_column_index].strip()
                         formatted_date = date_column_formatter(date_str)
 
-                        d = {"date": formatted_date}
+                        d: Datapoint = {"date": formatted_date}
                         for col in data_columns:
                             idx = map_columns_index[col]
                             if idx < len(columns):

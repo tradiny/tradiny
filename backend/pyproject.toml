@@ -1,3 +1,17 @@
 [tool.black]
 line-length = 88
 target-version = ["py311"]
+
+[tool.ty.environment]
+python-version = "3.15"
+
+[tool.ty.src]
+# data_providers/bluefin.py is unfinished dead code (not registered as a
+# provider anywhere) and still imports the removed httpx/websocket-client
+# packages; it is intentionally excluded from type checking per user decision.
+exclude = ["data_providers/bluefin.py"]
+
+[tool.ty.rules]
+# Full strict mode: every rule is an error. Kept explicit so the setting is
+# visible and reversible.
+all = "error"

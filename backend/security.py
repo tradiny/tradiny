@@ -10,17 +10,35 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import ipaddress
 import time
 from collections import OrderedDict
+from collections.abc import Iterable
+from typing import Generic, TypeVar, override
+
+_KT = TypeVar("_KT")
+_VT = TypeVar("_VT")
 
 
-class LimitedSizeDict(OrderedDict):
-    def __init__(self, max_size, *args, **kwargs):
+class LimitedSizeDict(OrderedDict[_KT, _VT], Generic[_KT, _VT]):
+    max_size: int
+
+    def __init__(
+        self,
+        max_size: int,
+        mapping: Iterable[tuple[_KT, _VT]] | dict[_KT, _VT] | None = None,
+        **kwargs: object,
+    ):
         self.max_size = max_size
-        super().__init__(*args, **kwargs)
+        if mapping is None:
+            super().__init__(**kwargs)
+        else:
+            super().__init__(mapping, **kwargs)
 
-    def __setitem__(self, key, value):
+    @override
+    def __setitem__(self, key: _KT, value: _VT) -> None:
         if key in self:
             del self[key]  # Remove existing item to update position
         elif len(self) >= self.max_size:
@@ -28,7 +46,7 @@ class LimitedSizeDict(OrderedDict):
         super().__setitem__(key, value)
 
 
-def clean_old_requests(obj):
+def clean_old_requests(obj: "LimitedSizeDict[str, list[float]]") -> None:
     current_time = time.time()
     cutoff_time = current_time - 3600  # 1 hour
     for ip in list(obj.keys()):
@@ -39,17 +57,19 @@ def clean_old_requests(obj):
             del obj[ip]
 
 
-def register_request(obj, ip):
+def register_request(obj: "LimitedSizeDict[str, list[float]]", ip: str) -> None:
     clean_old_requests(obj)
     obj[ip].append(time.time())
 
 
-def is_request_allowed(maximum, obj, ip):
+def is_request_allowed(
+    maximum: str | int, obj: "LimitedSizeDict[str, list[float]]", ip: str
+) -> bool:
     clean_old_requests(obj)
     return len(obj[ip]) < int(maximum)
 
 
-def is_ip_address_whitelisted(client_ip, WHITELIST_IP):
+def is_ip_address_whitelisted(client_ip: str, WHITELIST_IP: str) -> bool:
     if (
         client_ip == "127.0.0.1"
         or client_ip in WHITELIST_IP
@@ -60,7 +80,7 @@ def is_ip_address_whitelisted(client_ip, WHITELIST_IP):
         return False
 
 
-def is_client_ip_in_local_network(client_ip):
+def is_client_ip_in_local_network(client_ip: str) -> bool:
     private_networks = [
         ipaddress.IPv4Network("10.0.0.0/8"),
         ipaddress.IPv4Network("172.16.0.0/12"),

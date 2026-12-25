@@ -10,16 +10,23 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import logging
 import asyncio
 from queue import Empty
 from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
 import pandas as pd
 import json
 import random
 
 from fastapi import WebSocket
+
+if TYPE_CHECKING:
+    from provider import MonitoringThread
 
 from utils import (
     determine_data_needs,
@@ -35,8 +42,18 @@ from cache import cached
 from config import Config
 from db import indicators
 from ga import calculate as ga_calculate
+from app_types import (
+    DataMap,
+    DataProviderConfig,
+    DataProviderMetadata,
+    IndicatorDef,
+    IndicatorInput,
+    ProviderMessage,
+    StrategySettings,
+)
 from indicator_inputs import declared_inputs, validate_inputs
 from .data import update_in_cache, merge_data
+from .fetcher import BlockingFetcher, get_shared_cache
 from .globals import (
     providers,
     clients,
@@ -47,21 +64,23 @@ from .globals import (
     indicator_fetcher,
 )
 from .connection import safe_send_message
-from .fetcher import get_shared_cache
 
-futures = {}
+# In-flight history requests: generate_method_key("send_historical_data", ...) ->
+# future resolved when the provider response arrives (handle_message_from_provider
+# matches on message["future_key"]).
+futures: dict[str, asyncio.Future[None]] = {}
 
 
 async def send_historical_data(
     websocket: WebSocket,
-    source,
-    name,
-    interval,
-    count=300,
-    end="now UTC",
-    metadata=None,
-    force_request_data=False,
-):
+    source: str,
+    name: str,
+    interval: str,
+    count: int = 300,
+    end: str = "now UTC",
+    metadata: DataProviderMetadata | None = None,
+    force_request_data: bool = False,
+) -> None:
     key = generate_method_key(
         "send_historical_data",
         source,
@@ -112,11 +131,12 @@ async def send_historical_data(
         not request_recent_data_and_has_last_date and (start_needed or end_needed)
     ):
         date_format = "%Y-%m-%d %H:%M:%S"  # "%d %b %Y %H:%M:%S"
-        start_time_query = (
-            start_needed.strftime(date_format)
-            if start_needed or cached_data["cached_df"].empty
-            else cached_data["cached_df"].index[-1].strftime(date_format)
-        )
+        # start_needed is None only when the cache already covers the requested
+        # range, which implies a non-empty cache, so the else branch is safe.
+        if start_needed is not None:
+            start_time_query = start_needed.strftime(date_format)
+        else:
+            start_time_query = cached_data["cached_df"].index[-1].strftime(date_format)
         # Update only the last candle if end_needed and we have cached data covering up to the latest full candle
         if end_needed and not cached_data["cached_df"].empty:
             last_cached_time = cached_data["cached_df"].index[-1]
@@ -138,12 +158,12 @@ async def send_historical_data(
                 "source": source,
                 "name": name,
                 "interval": interval,
-                "metadata": metadata,
+                "metadata": metadata if metadata is not None else {},
                 "count": count,
                 "end": end,
                 "message_type": message_type,
                 "ws_client": id(websocket),
-                "range": [required_start_time, required_end_time],
+                "range": [str(required_start_time), str(required_end_time)],
                 "future_key": key,
             }
         )
@@ -181,19 +201,19 @@ async def send_historical_data(
 
         if key in futures:
             if not futures[key].done():
-                futures[key].set_result("Done!")
+                futures[key].set_result(None)
             del futures[key]
 
 
 async def _do_indicator(
-    ws,
-    fetcher,
+    ws: WebSocket,
+    fetcher: BlockingFetcher,
     message_type: str,
     id_: str,
-    indicator: dict,
-    inputs: dict,
-    data_map: dict,
-    range: int | None = None,
+    indicator: IndicatorDef,
+    inputs: dict[str, IndicatorInput],
+    data_map: DataMap,
+    range: list[str] | None = None,
     count: int = 600,
 ) -> None:
     """
@@ -212,10 +232,15 @@ async def _do_indicator(
             count,
         ),
     )
-    await safe_send_message(ws, result)
+    # send_indicator_data returns str | None; safe_send_message rejects None.
+    # The decorated function never returns None on the success path (it sends
+    # an explicit no_data frame instead), but the type says otherwise.
+    await safe_send_message(ws, result if result is not None else "")
 
 
-def _is_fresh(payload, args, kwargs):
+def _is_fresh(
+    payload: str, args: tuple[object, ...], kwargs: dict[str, object]
+) -> bool:
     # A cached indicator is only "fresh" if the last candle date of each
     # underlying data source matches the one recorded when it was computed.
     # (The previous guard required details.update_on == "close", but no
@@ -224,19 +249,21 @@ def _is_fresh(payload, args, kwargs):
     # per scan and making two concurrent scans double the CPU load. The
     # last-date comparison below is the real freshness check.)
     payload_json = json.loads(payload)
-    has_cache = payload_json.get("data", None) and len(payload_json["data"]) > 0
+    has_cache = bool(payload_json.get("data")) and len(payload_json["data"]) > 0
     if not has_cache:
         return False
 
     historical_data_cache = get_shared_cache()
-    data_map = args[4]
+    data_map: DataMap = args[4]  # ty: ignore[invalid-assignment]
     for output, datasource in data_map.items():
         source = datasource["source"]
         name = datasource["name"]
         interval = datasource["interval"]
         cache_key = (source, name, interval)
         cached_data = historical_data_cache.get(cache_key, None)
-        has_df = cache_key is not None and not cached_data["cached_df"].empty
+        # cached_data may be None when the cache entry was evicted between the
+        # cached indicator being computed and this validator running.
+        has_df = cached_data is not None and not cached_data["cached_df"].empty
         if has_df:
 
             last_date_in_system = (
@@ -269,8 +296,14 @@ def _is_fresh(payload, args, kwargs):
     validator=_is_fresh,
 )
 def send_indicator_data(
-    message_type, id, indicator, inputs, data_map, range=None, count=600
-):
+    message_type: str,
+    id: str,
+    indicator: IndicatorDef,
+    inputs: dict[str, IndicatorInput],
+    data_map: DataMap,
+    range: list[str] | None = None,
+    count: int = 600,
+) -> str | None:
     # Clamp inputs onto the indicator's declared space before use. A stored scan
     # config or a hand-built MCP request can carry a value the indicator rejects
     # (RSI's drift must be > 0), which used to raise on every call.
@@ -295,9 +328,7 @@ def send_indicator_data(
         cache_key = (source, name, interval)
         historical_data_cache = get_shared_cache()
         cached_data = historical_data_cache.get(cache_key, None)
-        if cached_data is None or (
-            cache_key is not None and cached_data["cached_df"].empty
-        ):
+        if cached_data is None or cached_data["cached_df"].empty:
             return json.dumps({"type": "no_data", "id": id})
 
         last_dates[f"{source}-{name}-{interval}"] = (
@@ -307,7 +338,7 @@ def send_indicator_data(
             .strftime("%Y-%m-%d %H:%M:%S")
         )
 
-        if range:
+        if range is not None and len(range) > 0:
             f = datetime.strptime(range[0], "%Y-%m-%d %H:%M:%S")
             t = (
                 cached_data["cached_df"].index[-1].to_pydatetime()
@@ -319,7 +350,12 @@ def send_indicator_data(
             # if index_from < 0: index_from = 0
             index_from = 0
 
-            abs_difference = np.abs(cached_data["cached_df"].index.to_pydatetime() - t)
+            # pandas-typed Index has no to_pydatetime; the underlying object is
+            # a DatetimeIndex at runtime, so cast at this single point.
+            abs_difference = np.abs(
+                cached_data["cached_df"].index.to_pydatetime()  # ty: ignore[missing-attribute]
+                - t
+            )
             index_to = np.argmin(abs_difference)
 
             idf = cached_data["cached_df"].iloc[index_from : index_to + 1]
@@ -423,7 +459,7 @@ def send_indicator_data(
             X = int(inputs["length"])
         Y = 0  # select from the end
 
-        if range:
+        if range is not None and len(range) > 0:
             last_dt = df["date"].iat[-1]
             end_date = (
                 last_dt
@@ -454,9 +490,10 @@ def send_indicator_data(
         )
 
 
-async def handle_message_from_provider(provider):
+async def handle_message_from_provider(provider: MonitoringThread) -> None:
     loop = asyncio.get_running_loop()
     while True:
+        message: ProviderMessage | None = None
         try:
             message = await loop.run_in_executor(
                 None, lambda: provider.response_queue.get(timeout=1)
@@ -488,17 +525,24 @@ async def handle_message_from_provider(provider):
                             "indicators"
                         ]:
                             update = True
-                            if (
-                                indicator.get("indicator")
-                                .get("details")
-                                .get("update_on", None)
-                                == "close"
-                            ):
-                                if not is_new_date:
-                                    update = False
+                            indicator_meta = indicator.get("indicator")
+                            # The registry element is Unknown to ty (the
+                            # clients registry crosses a process boundary), so
+                            # this None guard cannot be verified statically; it
+                            # is a real runtime guard against malformed client
+                            # messages.
+                            if indicator_meta is not None:
+                                indicator_details = indicator_meta.get("details")
+                                if (
+                                    indicator_details is not None
+                                    and indicator_details.get("update_on", None)
+                                    == "close"
+                                ):
+                                    if not is_new_date:
+                                        update = False
 
                             if update:
-                                for key, d in indicator.get("dataMap").items():
+                                for key, d in indicator.get("dataMap", {}).items():
                                     if (
                                         d["source"] == source
                                         and d["name"] == name
@@ -509,10 +553,10 @@ async def handle_message_from_provider(provider):
                                                 clients[ws_client_key]["websocket"],
                                                 indicator_fetcher,
                                                 "indicator_update",
-                                                indicator.get("id"),
-                                                indicator.get("indicator"),
-                                                indicator.get("inputs"),
-                                                indicator.get("dataMap"),
+                                                indicator.get("id", ""),
+                                                indicator.get("indicator", {}),
+                                                indicator.get("inputs", {}),
+                                                indicator.get("dataMap", {}),
                                                 None,  # range
                                                 1,  # count
                                             )
@@ -522,8 +566,12 @@ async def handle_message_from_provider(provider):
             elif message["action"] == "data_update_merge":
                 for ws_client_key in message["ws_clients"]:
                     if ws_client_key in clients:
-                        key = (message["source"], message["name"], message["interval"])
-                        last_update[key] = datetime.now(timezone.utc)
+                        cache_key = (
+                            message["source"],
+                            message["name"],
+                            message["interval"],
+                        )
+                        last_update[cache_key] = datetime.now(timezone.utc)
 
                         cached_data = historical_data_cache.get(
                             cache_key,
@@ -541,7 +589,7 @@ async def handle_message_from_provider(provider):
 
                         source = message["source"]
                         name = message["name"]
-                        interval = message["name"]
+                        interval = message["interval"]
 
                         if (
                             last_datapoint
@@ -593,7 +641,7 @@ async def handle_message_from_provider(provider):
                         for indicator in clients[ws_client_key]["subscriptions"][
                             "indicators"
                         ]:
-                            for key, d in indicator.get("dataMap").items():
+                            for key, d in indicator.get("dataMap", {}).items():
                                 if (
                                     d["source"] == source
                                     and d["name"] == name
@@ -605,10 +653,10 @@ async def handle_message_from_provider(provider):
                                             clients[ws_client_key]["websocket"],
                                             indicator_fetcher,
                                             "indicator_update",  # ⟵ message_type
-                                            indicator.get("id"),
-                                            indicator.get("indicator"),
-                                            indicator.get("inputs"),
-                                            indicator.get("dataMap"),
+                                            indicator.get("id", ""),
+                                            indicator.get("indicator", {}),
+                                            indicator.get("inputs", {}),
+                                            indicator.get("dataMap", {}),
                                             None,  # range
                                             1,  # count
                                         )
@@ -682,7 +730,7 @@ async def handle_message_from_provider(provider):
                 and message["future_key"] in futures
                 and not futures[message["future_key"]].done()
             ):
-                futures[message["future_key"]].set_result("Done!")
+                futures[message["future_key"]].set_result(None)
 
         except Empty:
             continue
@@ -691,18 +739,18 @@ async def handle_message_from_provider(provider):
 
 
 async def _do_optimize_indicator_params(
-    ws,
-    fetcher,
-    strategy,
-    settings,
-    source,
-    name,
-    interval,
-    indicator,
-    data_map,
-    history,
-    data_provider_config,
-):
+    ws: WebSocket,
+    fetcher: BlockingFetcher,
+    strategy: str,
+    settings: StrategySettings,
+    source: str,
+    name: str,
+    interval: str,
+    indicator: IndicatorDef,
+    data_map: DataMap,
+    history: int,
+    data_provider_config: DataProviderConfig,
+) -> None:
     result = await fetcher.fetch(
         optimize_indicator_params,
         (
@@ -721,16 +769,16 @@ async def _do_optimize_indicator_params(
 
 
 def optimize_indicator_params(
-    strategy,
-    settings,
-    source,
-    name,
-    interval,
-    indicator,
-    data_map,
-    history,
-    data_provider_config,
-):
+    strategy: str,
+    settings: StrategySettings,
+    source: str,
+    name: str,
+    interval: str,
+    indicator: IndicatorDef,
+    data_map: DataMap,
+    history: int,
+    data_provider_config: DataProviderConfig,
+) -> str:
     best_fitness, inputs = ga_calculate(
         strategy,
         settings,

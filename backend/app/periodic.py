@@ -10,10 +10,13 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
-import logging
+from __future__ import annotations
+
 import asyncio
-from starlette.websockets import WebSocketState
+import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
+from starlette.websockets import WebSocketState
 
 from config import Config
 
@@ -27,18 +30,21 @@ from .globals import (
     historical_data_cache,
 )
 
-last_used_historical_cache = {}
+# A periodic task is a zero-argument coroutine function.
+PeriodicTask = Callable[[], Awaitable[None]]
+
+last_used_historical_cache: dict[tuple[str, str, str], datetime] = {}
 
 
-def cleanup_websockets():
+def cleanup_websockets() -> None:
     # cleanup not connected websockets
     for _, c in clients.items():
         if c["websocket"].client_state != WebSocketState.CONNECTED:
             conn.disconnect(c["websocket"])
 
 
-def get_subscriptions():
-    subscriptions = []
+def get_subscriptions() -> list[tuple[str, str, str]]:
+    subscriptions: list[tuple[str, str, str]] = []
     for _, c in clients.items():
         for s in c["subscriptions"]["data"]:
             subscriptions.append(s)
@@ -50,7 +56,9 @@ def get_subscriptions():
     return subscriptions
 
 
-def release_historical_cache(subscriptions):
+def release_historical_cache(
+    subscriptions: list[tuple[str, str, str]],
+) -> list[tuple[str, str, str]]:
     cleaned_keys = []
     with lock:
         cache_keys = list(historical_data_cache.keys())
@@ -80,7 +88,7 @@ def release_historical_cache(subscriptions):
     return cleaned_keys
 
 
-def send_no_update_to_provider(subscriptions):
+def send_no_update_to_provider(subscriptions: list[tuple[str, str, str]]) -> None:
 
     now = datetime.now(timezone.utc)
     for s in subscriptions:
@@ -99,7 +107,7 @@ def send_no_update_to_provider(subscriptions):
             )
 
 
-async def _periodic():
+async def _periodic() -> None:
     cleanup_websockets()
     subscriptions = get_subscriptions()
 
@@ -109,19 +117,19 @@ async def _periodic():
     send_no_update_to_provider(subscriptions)
 
 
-def periodic():
+def periodic() -> None:
     asyncio.create_task(_periodic())
 
 
-def register_periodic_task(task):
+def register_periodic_task(task: PeriodicTask) -> None:
     periodic_tasks.append(task)
 
 
-async def periodic_task():
+async def periodic_task() -> None:
     periodic()
 
 
-async def run_periodic_tasks():
+async def run_periodic_tasks() -> None:
     while True:
         for task in periodic_tasks:
             await task()

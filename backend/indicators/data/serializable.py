@@ -10,10 +10,13 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import importlib
+from typing import Any, cast, override
 
 
-def fullname(o):
+def fullname(o: object) -> str:
     klass = o.__class__
     module = klass.__module__
     if module == "builtins":
@@ -21,13 +24,20 @@ def fullname(o):
     return module + "." + klass.__qualname__
 
 
-class Serializable(dict):
+# The dict payload of an indicator instance: attribute-like keys ("klass_path",
+# "name", ...) set via __setattr__ plus the calc output data. Values are
+# indicator-specific, so the value type stays open.
+SerializablePayload = dict[str, Any]  # no-any: pickled indicator instance payload; value types are indicator-specific
 
-    def __getstate__(self):
+
+class Serializable(dict[str, Any]):  # no-any: base dict of an indicator instance; arbitrary indicator-specific values
+
+    @override
+    def __getstate__(self) -> dict[str, Any]:  # no-any: pickled instance state; arbitrary indicator attributes
         # Return a dictionary representing the object's state
         return self.__dict__
 
-    def __setstate__(self, state):
+    def __setstate__(self, state: dict[str, Any]) -> None:  # no-any: unpickled instance state; arbitrary indicator attributes
         # Restore the object's state from the `state` dictionary
         self.__dict__.update(state)
 
@@ -35,17 +45,17 @@ class Serializable(dict):
     __setattr__ = dict.__setitem__
 
     @staticmethod
-    def deserialize(d):
+    def deserialize(d: dict[str, Any]) -> Serializable:  # no-any: payload carries arbitrary indicator-specific keys
         bn = d["klass_path"].split(".")
         base_name = bn[-1]
         bn.pop()
         package = ".".join(bn)
-        base = getattr(importlib.import_module(package), base_name)
+        base = cast(type[Serializable], getattr(importlib.import_module(package), base_name))
         b = base()
         b.update(d)
         return b
 
-    def serialize(self):
+    def serialize(self) -> dict[str, Any]:  # no-any: payload carries arbitrary indicator-specific keys
         d = dict(self)
         if "klass_path" not in d:
             klass_path = fullname(self)

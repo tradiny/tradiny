@@ -10,11 +10,18 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import threading
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+from typing import cast
 
 import db
 from config import Config
 from multiprocessing import Manager
+
+from app_types import ClientRegistry, HistoricalDataCache, ProviderRegistry
 
 from .fetcher import BlockingFetcher
 
@@ -26,18 +33,30 @@ dbconn = db.create_connection(Config.DB)
 # would keep a stale snapshot and every indicator would return no_data. The
 # Manager proxy is the cross-process-correct choice; see app/shared_store.py.
 _manager = Manager()
-historical_data_cache = _manager.dict()
+# typeshed declares the Manager proxy's methods as dynamically generated
+# (*args, **kwargs) -> Any, so a DictProxy never satisfies a plain dict type.
+# The cast is the single honest boundary: everything downstream sees the real
+# dict[str, Any] shape, and the proxy is never re-typed elsewhere.
+historical_data_cache: HistoricalDataCache = cast(
+    HistoricalDataCache, _manager.dict()
+)
 
-last_update = {}
-last_date = {}
+# Per-source bookkeeping for the last provider response (timestamp / newest
+# candle date). Written from the provider response handler, read by the periodic
+# task. Both are keyed by (source, name, interval).
+last_update: dict[tuple[str, str, str], datetime] = {}
+last_date: dict[tuple[str, str, str], str] = {}
 
-providers = {}
-clients = {}
+providers: ProviderRegistry = {}
+clients: ClientRegistry = {}
 
 lock = threading.Lock()
 
-startup_actions = []
-periodic_tasks = []
+# A zero-argument startup action run once during app lifespan startup.
+StartupAction = Callable[[], Awaitable[None]]
+
+startup_actions: list[StartupAction] = []
+periodic_tasks: list[StartupAction] = []
 
 indicator_fetcher = BlockingFetcher(
     int(Config.INDICATOR_WORKERS),

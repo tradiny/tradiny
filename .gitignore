@@ -5,6 +5,7 @@ site/
 node_modules
 frontend/package-lock.json
 __pycache__
+*.pyc
 backend/db.sqlite3
 backend/private_key.pem
 backend/.env

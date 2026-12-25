@@ -35,7 +35,8 @@ class ER(Indicator):
         }
     ]
 
-    def calc(self, data, drift, length):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], drift: str | int | float, length: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

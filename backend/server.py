@@ -10,6 +10,10 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
+from collections.abc import Callable
+
 import uvicorn
 import db
 import os
@@ -19,7 +23,7 @@ from config import Config
 from log import setup_logging
 
 
-def main(on_startup=None):
+def main(on_startup: Callable[[], None] | None = None) -> None:
     # Python >= 3.14 changed the default POSIX multiprocessing start method from
     # "fork" to "forkserver". app/globals.py builds shared managers at import
     # time, which only works under "fork", so pin it before importing the app.

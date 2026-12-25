@@ -14,7 +14,6 @@ import logging
 import json
 import time
 import sys
-import websocket
 
 import pandas as pd
 import pandas_ta_classic as ta
@@ -48,26 +47,16 @@ class OscillatorFitness:
         self._last_logged_generation = 0
 
     def receive_message(self, expected_message, data_request, timeout=10):
-
+        # The websocket I/O is async (websockets); this sync method bridges into
+        # the background asyncio loop that owns the connection.
         try:
-            self.ws.send(json.dumps([data_request]))
-            start_time = time.time()
-
-            while time.time() - start_time < timeout:
-                message = self.ws.recv()
-
-                if message:
-                    message = json.loads(message)
-                    if message["type"] == expected_message:
-                        return message
-
-        except websocket.WebSocketTimeoutException:
-            logging.warning(f"Connection timeouted: {e}")
-            return None
-
+            message = self.ws.send_and_receive(
+                data_request, expected_type=expected_message, timeout=timeout
+            )
+            if message is not None:
+                return message
         except Exception as e:
             logging.error(f"Error in fitness receive_message(): {e}")
-            return None
 
         return None
 

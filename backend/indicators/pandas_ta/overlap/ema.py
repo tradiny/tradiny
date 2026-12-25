@@ -42,7 +42,8 @@ class EMA(Indicator):
 
     outputs = [{"name": "EMA", "y_axis": "price"}]
 
-    def calc(self, data, length):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], length: str | int | float) -> list[list[list[str | float]]]:
+
 
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns

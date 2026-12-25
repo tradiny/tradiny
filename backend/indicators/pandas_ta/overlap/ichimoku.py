@@ -52,7 +52,8 @@ class ICHIMOKU(Indicator):
         },
     ]
 
-    def calc(self, data, tenkan, kijun, senkou, include_chikou):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], tenkan: str | int | float, kijun: str | int | float, senkou: str | int | float, include_chikou: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

@@ -32,7 +32,8 @@ class CCI(Indicator):
 
     outputs = [{"name": "CCI", "y_axis": "cci", "type": "line", "color": "green"}]
 
-    def calc(self, data, length, c):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], length: str | int | float, c: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

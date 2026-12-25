@@ -33,7 +33,8 @@ class AO(Indicator):
 
     outputs = [{"name": "AO", "y_axis": "ao", "type": "line", "color": "green"}]
 
-    def calc(self, data, fast, slow):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], fast: str | int | float, slow: str | int | float) -> list[list[list[str | float]]]:
+
 
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns

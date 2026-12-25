@@ -44,7 +44,8 @@ class UO(Indicator):
         }
     ]
 
-    def calc(self, data, fast, medium, slow, fast_k, medium_k, slow_k, drift):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], fast: str | int | float, medium: str | int | float, slow: str | int | float, fast_k: str | int | float, medium_k: str | int | float, slow_k: str | int | float, drift: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

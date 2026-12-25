@@ -10,27 +10,42 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
-import queue
-import threading
-import db
-import websockets
-import json
+from __future__ import annotations
+
 import asyncio
+import json
 import logging
+import queue
+import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
+from typing import Any, cast
+
+import websockets
 from fastapi import Depends
 
-from log import setup_logging
-from config import Config
-from worker_thread import Worker
-
+import db
 from alert_evaluate import alert_evaluate
+from app_types import (
+    AlertEvaluationData,
+    AlertRow,
+    AlertSettings,
+    AlertTask,
+    NewAlert,
+)
+from config import Config
+from log import setup_logging
+from worker_thread import Worker, WorkerThread, TaskProcessor
 
-ALERT_DATA = {}  # Empty dict to store alert metadata
+# alert id -> the live websocket client subscribed to it. Written by
+# websocket_subscribe, read by process_queue on the "update" path.
+ALERT_DATA: dict[int, AlertEvaluationData] = {}
 
 
 # Websocket Subscribe
-async def websocket_subscribe(task_queue, alert, i):
+async def websocket_subscribe(
+    task_queue: asyncio.Queue[AlertTask], alert: AlertRow | NewAlert, i: int
+) -> None:
     # url = f"ws://{alert['settings']['dataProviderConfig']['url']}/websocket/"
     url = alert["settings"]["dataProviderConfig"]["full_url"]
     logging.info(f"Connecting to {url}")
@@ -39,7 +54,8 @@ async def websocket_subscribe(task_queue, alert, i):
         try:
             async with websockets.connect(url) as ws:
                 alert_id = alert["id"]
-                ALERT_DATA[alert_id] = {"websocket_client": ws}
+                if alert_id is not None:
+                    ALERT_DATA[alert_id] = {"websocket_client": ws}
                 # Send data to the WebSocket server
                 logging.info(
                     f"subscribing to... {alert['settings']['dataProviderConfig']['data']}"
@@ -51,7 +67,10 @@ async def websocket_subscribe(task_queue, alert, i):
                 # Listen for updates from the WebSocket server
                 async for message in ws:
                     task_queue.put_nowait(
-                        {"action": "update", "message": message, "alert": alert}
+                        cast(
+                            AlertTask,
+                            {"action": "update", "message": message, "alert": alert},
+                        )
                     )  # Add message to the task_queue
 
             break  # if connection is successful, break the loop
@@ -69,11 +88,11 @@ async def websocket_subscribe(task_queue, alert, i):
 
 
 # Process new tasks as they arrive
-async def process_queue(async_queue: asyncio.Queue, i: int):
+async def process_queue(async_queue: asyncio.Queue[AlertTask], i: int) -> None:
     dbconn = db.create_connection(Config.DB)
     while True:
         try:
-            task = await async_queue.get()
+            task: AlertTask = await async_queue.get()
 
             action = task["action"]
 
@@ -87,7 +106,8 @@ async def process_queue(async_queue: asyncio.Queue, i: int):
                 asyncio.create_task(websocket_subscribe(async_queue, alert, i))
             elif action == "alert":
                 alert = db.get_alert_by_id(dbconn, task["alert_id"])
-                asyncio.create_task(websocket_subscribe(async_queue, alert, i))
+                if alert is not None:
+                    asyncio.create_task(websocket_subscribe(async_queue, alert, i))
             elif action == "update":
                 message = json.loads(task["message"])
                 alert = task["alert"]
@@ -103,12 +123,14 @@ async def process_queue(async_queue: asyncio.Queue, i: int):
             raise
 
 
-def trigger_worker(task_queue, task):
+def trigger_worker(task_queue: queue.Queue[AlertTask], task: AlertTask) -> None:
     task_queue.put_nowait(task)
 
 
 # Call this function when you want to stop the workers.
-def stop_workers(task_queue, threads):
+def stop_workers(
+    task_queue: queue.Queue[AlertTask], threads: list[threading.Thread]
+) -> None:
     for _ in threads:
         task_queue.put({"action": "done"})
 
@@ -116,20 +138,20 @@ def stop_workers(task_queue, threads):
         t.join()
 
 
-def init_alerts(task_queue, dbconn):
+def init_alerts(task_queue: queue.Queue[AlertTask], dbconn: sqlite3.Connection) -> None:
     alerts = db.get_alerts(dbconn)
     logging.info(f"Number of alerts: {len(alerts)}")
     for alert in alerts:
-        trigger_worker(task_queue, {"action": "alert", "alert_id": str(alert["id"])})
+        trigger_worker(task_queue, {"action": "alert", "alert_id": alert["id"]})
 
 
-def get_queue_wrapper():
+def get_queue_wrapper() -> tuple[queue.Queue[AlertTask], list[WorkerThread[AlertTask]]]:
     if "alert" not in Worker.instances:
         Worker("alert", int(Config.ALERT_WORKERS), process_queue)
     return Worker.instances["alert"].queue
 
 
-def init():
+def init() -> None:
     queue = get_queue_wrapper()
     dbconn = db.create_connection(Config.DB)
     init_alerts(queue[0], dbconn)

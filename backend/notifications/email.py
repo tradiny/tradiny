@@ -10,15 +10,17 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
-import smtplib
-from email.mime.text import MIMEText
+from __future__ import annotations
+
 import re
 import logging
+import smtplib
+from email.mime.text import MIMEText
 
 from config import Config
 
 
-def format_subject(message):
+def format_subject(message: str) -> str:
     # Replace line breaks with a space
     single_line_message = re.sub(r"[\r\n]+", " ", message)
 
@@ -34,7 +36,7 @@ def format_subject(message):
     return single_line_message
 
 
-def send_notification(message):
+def send_notification(message: str) -> None:
     if not Config.SMTP_EMAIL_FROM:
         return
 

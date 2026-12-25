@@ -10,17 +10,26 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import copy
+from typing import Any
 
 
 class Plottable:
 
-    def plot_data(self, outputs):
+    # Output descriptor dicts ("name", "y_axis", "type", "color", "data"):
+    # each indicator class declares its own literal keys, so the value type is
+    # open (str names/labels plus the per-candle data list added by plot_data).
+    outputs: list[dict[str, Any]]  # no-any: heterogeneous output descriptors; value type varies per indicator
+
+    def plot_data(
+        self, outputs: list[list[list[str | float]]]
+    ) -> list[dict[str, Any]]:  # no-any: output descriptors with open value types
         """
         outputs - return value of calc function
         """
 
-        results = []
         outs = copy.copy(self.outputs)
         for idx, o in enumerate(outs):
             if "type" not in o:

@@ -10,21 +10,54 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
-import sqlite3
+from __future__ import annotations
+
+import asyncio
 import json
 import logging
+import sqlite3
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+from typing import Any, Protocol, cast
 
+from app_types import (
+    AlertRow,
+    AlertSettings,
+    DataEntityRow,
+    DataProviderMetadata,
+    NewAlert,
+)
 
-from utils import resource_path
 from indicators import get_indicator_data
+from utils import resource_path
+
+# Data entities as produced by the provider get_dataset() methods: async
+# providers (binance, hyperliquid) return a coroutine, sync ones (csv, polygon)
+# return the list directly.
+Dataset = list[DataProviderMetadata]
+
+
+class DatasetProvider(Protocol):
+    """The part of a provider this module needs: a ``get_dataset`` callable
+    that yields the catalog rows synchronously or as a coroutine."""
+
+    def get_dataset(self) -> Dataset | Awaitable[Dataset]: ...
+
 
 indicators = get_indicator_data()
 
 
-def populate_database_from_provider(database_path, provider):
+def populate_database_from_provider(
+    database_path: str, provider: DatasetProvider
+) -> None:
     logging.info(f"Populating database from {type(provider).__name__}.")
+    # Providers are async; get_dataset may be a coroutine function. Run it on a
+    # fresh loop when called from a synchronous context (populate.py).
     data = provider.get_dataset()
+    if asyncio.iscoroutine(data):
+        data = asyncio.run(data)
+    else:
+        data = cast(Dataset, data)
 
     logging.info("Inserting items into DB.")
 
@@ -32,9 +65,9 @@ def populate_database_from_provider(database_path, provider):
     if conn is not None:
         create_tables(conn)  # Ensure the table exists
 
-        data_entities = []
+        data_entities: list[DataEntityRow] = []
         for d in data:
-            data_entity = {
+            data_entity: DataEntityRow = {
                 "id": f"{d['source']}-{d['name']}",
                 "name": d["name"],
                 "details": json.dumps(d),
@@ -51,7 +84,7 @@ def populate_database_from_provider(database_path, provider):
     logging.info("Done.")
 
 
-def populate_database(database_path):
+def populate_database(database_path: str) -> None:
     """Populate the database with the initial set of data entities."""
     global indicators
 
@@ -61,7 +94,7 @@ def populate_database(database_path):
     if conn is not None:
         create_tables(conn)  # Ensure the table exists
 
-        data_entities = []
+        data_entities: list[DataEntityRow] = []
         for _, indicator in indicators.items():
             d = {
                 "categories": indicator["categories"],
@@ -92,7 +125,7 @@ def populate_database(database_path):
             if hasattr(indicator["klass"], "update_on"):
                 d["update_on"] = indicator["klass"].update_on
 
-            data_entity = {
+            data_entity: DataEntityRow = {
                 "id": indicator["path"],
                 "name": indicator["name"],
                 "details": json.dumps(d),
@@ -107,25 +140,24 @@ def populate_database(database_path):
         logging.error("Error! cannot create the database connection.")
 
 
-def create_connection(db_file):
-    """Create a database connection to the SQLite database specified by db_file."""
-    conn = None
-    try:
-        conn = sqlite3.connect(resource_path(db_file))
-        return conn
-    except Exception as e:
-        logging.error(e)
-    return conn
+def create_connection(db_file: str) -> sqlite3.Connection:
+    """Create a database connection to the SQLite database specified by db_file.
+
+    Raises sqlite3.Error when the connection cannot be created; callers treat a
+    failed connection as fatal (the alert/scanner workers and the app globals
+    all hold the connection for the lifetime of the process).
+    """
+    return sqlite3.connect(resource_path(db_file))
 
 
-def get_alert_by_id(dbconn, id_):
+def get_alert_by_id(dbconn: sqlite3.Connection, id_: int) -> AlertRow | None:
     cursor = dbconn.cursor()
     cursor.execute("SELECT * FROM alerts WHERE id = ?", (id_,))
     alert = cursor.fetchone()
 
     # Convert tuple to dictionary for better readability and convert strings to datetime
     if alert is not None:
-        alert = {
+        return {
             "id": alert[0],
             "settings": json.loads(alert[1]),
             "created_at": (
@@ -165,10 +197,10 @@ def get_alert_by_id(dbconn, id_):
                 else None
             ),
         }
-    return alert
+    return None
 
 
-def get_metadata(dbconn, source, name):
+def get_metadata(dbconn: sqlite3.Connection, source: str, name: str) -> DataProviderMetadata | None:
     cursor = dbconn.cursor()
     cursor.execute(
         "SELECT details FROM data_entities WHERE id = ?", (f"{source}-{name}",)
@@ -177,11 +209,11 @@ def get_metadata(dbconn, source, name):
 
     # Convert tuple to dictionary for better readability and convert strings to datetime
     if d is not None:
-        data = json.loads(d[0])
-    return data
+        return json.loads(d[0])
+    return None
 
 
-def get_alerts(dbconn):
+def get_alerts(dbconn: sqlite3.Connection) -> list[AlertRow]:
     create_tables(dbconn)  # make sure the table is existing
 
     cursor = dbconn.cursor()
@@ -191,7 +223,7 @@ def get_alerts(dbconn):
     alerts = cursor.fetchall()
 
     # Convert them into list of dictionaries for better readability and convert strings to datetime
-    alerts = [
+    return [
         {
             "id": alert[0],
             "settings": json.loads(alert[1]),
@@ -235,10 +267,10 @@ def get_alerts(dbconn):
         for alert in alerts
     ]
 
-    return alerts
 
-
-def add_alert(dbconn, settings, expire_date):
+def add_alert(
+    dbconn: sqlite3.Connection, settings: AlertSettings, expire_date: datetime
+) -> NewAlert:
     create_tables(dbconn)  # make sure the table is existing
 
     settings_str = json.dumps(settings)
@@ -253,11 +285,13 @@ def add_alert(dbconn, settings, expire_date):
     )
     dbconn.commit()
 
-    alert_id = cursor.lastrowid
+    alert_id: int | None = cursor.lastrowid
     return {"id": alert_id, "settings": settings, "expire_date": expire_date}
 
 
-def update_expiry_notification(dbconn, alert_id, expiry_notification_sent_at):
+def update_expiry_notification(
+    dbconn: sqlite3.Connection, alert_id: int, expiry_notification_sent_at: datetime
+) -> None:
     # Convert datetime object to string
     expiry_notification_sent_at_str = expiry_notification_sent_at.strftime(
         "%Y-%m-%d %H:%M:%S"
@@ -275,7 +309,9 @@ def update_expiry_notification(dbconn, alert_id, expiry_notification_sent_at):
     dbconn.commit()
 
 
-def update_added_notification(dbconn, alert_id, added_notification_sent_at):
+def update_added_notification(
+    dbconn: sqlite3.Connection, alert_id: int, added_notification_sent_at: datetime
+) -> None:
     # Convert datetime object to string
     added_notification_sent_at_str = added_notification_sent_at.strftime(
         "%Y-%m-%d %H:%M:%S"
@@ -293,7 +329,9 @@ def update_added_notification(dbconn, alert_id, added_notification_sent_at):
     dbconn.commit()
 
 
-def update_alert_next_tick(dbconn, alert_id, next_tick):
+def update_alert_next_tick(
+    dbconn: sqlite3.Connection, alert_id: int, next_tick: int
+) -> None:
     cursor = dbconn.cursor()
     cursor.execute(
         """
@@ -306,7 +344,9 @@ def update_alert_next_tick(dbconn, alert_id, next_tick):
     dbconn.commit()
 
 
-def update_alert_notified_at(dbconn, alert_id, notified_at):
+def update_alert_notified_at(
+    dbconn: sqlite3.Connection, alert_id: int, notified_at: datetime
+) -> None:
     # Convert datetime object to string
     notified_at_str = notified_at.strftime("%Y-%m-%d %H:%M:%S")
 
@@ -322,7 +362,7 @@ def update_alert_notified_at(dbconn, alert_id, notified_at):
     dbconn.commit()
 
 
-def table_exists(conn, table_name):
+def table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
     """Check if a table exists in the database."""
     query = (
         f"SELECT name FROM sqlite_master WHERE type='table' AND name='{table_name}';"
@@ -332,7 +372,7 @@ def table_exists(conn, table_name):
     return cursor.fetchone() is not None
 
 
-def create_tables(conn):
+def create_tables(conn: sqlite3.Connection) -> None:
     """Create table for storing data entities with specified field sizes."""
     try:
         existed = table_exists(conn, "data_entities")
@@ -370,7 +410,9 @@ def create_tables(conn):
         logging.error(e)
 
 
-def insert_or_update_data_entities(conn, data_entities):
+def insert_or_update_data_entities(
+    conn: sqlite3.Connection, data_entities: list[DataEntityRow]
+) -> None:
     """Insert new data entities into the data_entities table or update them if they already exist."""
     sql_check = """SELECT id FROM data_entities WHERE id = ?"""
     sql_insert = (
@@ -410,12 +452,18 @@ def insert_or_update_data_entities(conn, data_entities):
     conn.commit()
 
 
-def unserialize_data_entity(row):
-    d = {"id": row[0], "name": row[1], "details": json.loads(row[2]), "type": row[3]}
-    return d
+def unserialize_data_entity(row: tuple[object, ...]) -> DataEntityRow:
+    return {
+        "id": cast(str, row[0]),
+        "name": cast(str, row[1]),
+        "details": json.loads(cast(str, row[2])),
+        "type": cast(str, row[3]),
+    }
 
 
-def search_data_entities(conn, query, type="data", limit=100):
+def search_data_entities(
+    conn: sqlite3.Connection, query: str, type: str = "data", limit: int = 100
+) -> list[DataEntityRow]:
     """Search for indicators that match any of the words in the query with prioritization."""
     if not query.strip():  # Check if the query is empty or just whitespace
         # If the query is empty, return all rows ordered by ID

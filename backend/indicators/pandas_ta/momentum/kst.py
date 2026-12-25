@@ -46,7 +46,8 @@ class KST(Indicator):
         },
     ]
 
-    def calc(self, data, roc1, roc2, roc3, roc4, sma1, sma2, sma3, sma4, signal):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], roc1: str | int | float, roc2: str | int | float, roc3: str | int | float, roc4: str | int | float, sma1: str | int | float, sma2: str | int | float, sma3: str | int | float, sma4: str | int | float, signal: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

@@ -10,6 +10,8 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import json
 import asyncio
 import logging
@@ -19,20 +21,22 @@ import copy
 import re
 import time
 from collections.abc import Mapping, Sequence
+from typing import Any
 from starlette.websockets import WebSocketState, WebSocketDisconnect
 
 from config import Config
 import db
+from app_types import ScannerTask
 from db import search_data_entities
 from security import is_ip_address_whitelisted
-from worker_thread import Worker
+from worker_thread import Worker, WorkerThread
 
 from app.globals import clients
 from app.connection import safe_send_message
 
 from rules_evaluate import rules_evaluate
 
-scanner_status = {}
+scanner_status: dict[int, str] = {}
 
 
 class ScanAdmissionError(Exception):
@@ -103,7 +107,12 @@ class _AdmissionControl:
 _admission = _AdmissionControl()
 
 
-def replace_all_in_obj(obj, target_value, replacement_value, visited=None):
+def replace_all_in_obj(
+    obj: Mapping[Any, Any] | Sequence[Any],  # no-any: recursive structural rewrite of arbitrary JSON; keys and values are heterogeneous by construction
+    target_value: str,
+    replacement_value: str,
+    visited: dict[int, Any] | None = None,  # no-any: cycle-detection map from object id to the rewritten object; values are the arbitrary JSON nodes being rebuilt
+) -> Any:  # no-any: returns whichever JSON node shape was passed in (str, dict or list)
     if visited is None:
         visited = {}
 
@@ -111,19 +120,12 @@ def replace_all_in_obj(obj, target_value, replacement_value, visited=None):
     if obj_id in visited:
         return visited[obj_id]
 
-    if not isinstance(obj, (Mapping, Sequence)) or isinstance(obj, str):
-        if isinstance(obj, str):
-            return re.sub(re.escape(target_value), replacement_value, obj)
-        return replacement_value if obj == target_value else obj
-
-    if isinstance(obj, Sequence):
-        result = []
-    else:
-        result = {}
-
-    visited[obj_id] = result
+    if isinstance(obj, str):
+        return re.sub(re.escape(target_value), replacement_value, obj)
 
     if isinstance(obj, Mapping):
+        result: dict[Any, Any] = {}  # no-any: mirrors the input Mapping's arbitrary key/value types
+        visited[obj_id] = result
         for key, value in obj.items():
             new_key = (
                 key.replace(target_value, replacement_value)
@@ -138,20 +140,23 @@ def replace_all_in_obj(obj, target_value, replacement_value, visited=None):
                 result[new_key] = replace_all_in_obj(
                     value, target_value, replacement_value, visited
                 )
-    elif isinstance(obj, Sequence):
-        for item in obj:
-            result.append(
-                replace_all_in_obj(item, target_value, replacement_value, visited)
-            )
+        return result
 
+    # Not a Mapping, not a str -> a Sequence by construction.
+    result = []
+    visited[obj_id] = result
+    for item in obj:
+        result.append(
+            replace_all_in_obj(item, target_value, replacement_value, visited)
+        )
     return result
 
 
-def _stopped(client_id) -> bool:
+def _stopped(client_id: int) -> bool:
     return scanner_status.get(client_id) == "stop"
 
 
-def _mark_stopped(client_id) -> None:
+def _mark_stopped(client_id: int) -> None:
     scanner_status.pop(client_id, None)
 
 
@@ -274,7 +279,7 @@ async def scan(dbconn, d, client_id, websocket):
         data_entries = [
             e
             for e in data_entries
-            if str((e.get("details") or {}).get("source", "")).strip().casefold()
+            if str((json.loads(e.get("details") or "{}")).get("source", "")).strip().casefold()
             == requested_source
         ]
 
@@ -348,8 +353,9 @@ async def scan(dbconn, d, client_id, websocket):
         requests = []
         di_list = []
         for db_entry in chunk:
-            source = db_entry["details"]["source"]
-            name = db_entry["details"]["name"]
+            details = json.loads(db_entry["details"])
+            source = details["source"]
+            name = details["name"]
             di, data_request = _build_data_request(d, source, name)
             di_list.append(di)
             requests.append(data_request)
@@ -364,8 +370,9 @@ async def scan(dbconn, d, client_id, websocket):
         for j, (db_entry, di) in enumerate(zip(chunk, di_list)):
             last_data_point, errors = fetched[j]
 
-            name_label = di.get("name_label") or db_entry["details"].get(
-                "name_label", db_entry["details"]["name"]
+            details = json.loads(db_entry["details"])
+            name_label = di.get("name_label") or details.get(
+                "name_label", details["name"]
             )
 
             if len(errors):
@@ -437,7 +444,7 @@ async def scan(dbconn, d, client_id, websocket):
         return
 
 
-async def process_queue(async_queue: asyncio.Queue, i: int):
+async def process_queue(async_queue: asyncio.Queue[ScannerTask], i: int) -> None:
     dbconn = db.create_connection(Config.DB)
     while True:
         try:
@@ -488,7 +495,7 @@ async def process_queue(async_queue: asyncio.Queue, i: int):
             logging.error(f"Error processing task: {e}")
 
 
-def trigger_worker(task_queue, task):
+def trigger_worker(task_queue: queue.Queue[ScannerTask], task: ScannerTask) -> None:
     """Enqueue a task, rejecting it rather than growing the queue without bound.
 
     The scanner queue used to be unbounded, so a client that started scans
@@ -503,7 +510,9 @@ def trigger_worker(task_queue, task):
 
 
 # Call this function when you want to stop the workers.
-def stop_workers(task_queue, threads):
+def stop_workers(
+    task_queue: queue.Queue[ScannerTask], threads: list[WorkerThread[ScannerTask]]
+) -> None:
     for _ in threads:
         task_queue.put({"action": "done"})
 
@@ -511,7 +520,7 @@ def stop_workers(task_queue, threads):
         t.join()
 
 
-def get_queue_wrapper():
+def get_queue_wrapper() -> tuple[queue.Queue[ScannerTask], list[WorkerThread[ScannerTask]]]:
     if "scanner" not in Worker.instances:
         Worker(
             "scanner",

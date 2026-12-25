@@ -36,7 +36,8 @@ class VP(Indicator):
         }
     ]
 
-    def calc(self, data, width, percent):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], width: str | int | float, percent: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

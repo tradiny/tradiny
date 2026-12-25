@@ -40,7 +40,8 @@ class TDSEQ(Indicator):
         },
     ]
 
-    def calc(self, data, as_int):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], as_int: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

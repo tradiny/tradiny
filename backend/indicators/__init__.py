@@ -10,10 +10,13 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 from os import listdir
 from os.path import isfile, isdir, join, dirname, abspath
 import importlib
 import sys, inspect
+from typing import Any
 
 
 def _get_modules(module_name):
@@ -70,21 +73,29 @@ def _iterator():
 
 
 def get_indicator_data():
-    indicators = {}
+    # Catalog entry: {"path": str, "klass": type, "name": str | None,
+    # "categories": list[str]}. The klass value is an indicator class object
+    # while the rest are plain data, so the value type is open.
+    indicators: dict[str, dict[str, Any]] = {}  # no-any: catalog entry mixes a class object with plain metadata
     for m in _iterator():
         objs = _get_modules(m)
         for obj in objs:
             k = m + "." + obj.__name__
             if hasattr(obj, "disabled") and obj.disabled:
                 continue
+            categories = (
+                list(obj.categories)
+                if hasattr(obj, "categories")
+                else []
+            )
             indicators[k] = {
                 "path": k,
                 "klass": obj,
                 "name": obj.name if hasattr(obj, "name") else None,
-                "categories": obj.categories if hasattr(obj, "categories") else [],
+                "categories": categories,
             }
-            for i, c in enumerate(indicators[k]["categories"]):
-                indicators[k]["categories"][i] = c.lower()
+            for i, c in enumerate(categories):
+                categories[i] = c.lower()
     return indicators
 
 

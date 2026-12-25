@@ -10,16 +10,31 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import logging
 import json
 import asyncio
 from queue import Queue
+from typing import Any, cast
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import WebSocket
 from fastapi import WebSocketDisconnect
+
+from app_types import (
+    AlertQueue,
+    AlertSettings,
+    AlertTask,
+    ClientMessage,
+    DataRequestMessage,
+    HistoryRequestMessage,
+    IndicatorRequestMessage,
+    OptimizeRequestMessage,
+    ScannerQueue,
+)
 
 from db import search_data_entities, get_metadata
 from config import Config
@@ -34,7 +49,12 @@ from scanner import (
     trigger_worker as trigger_scanner_worker,
     ScanQueueFull,
 )
-from security import register_request, is_request_allowed, is_ip_address_whitelisted
+from security import (
+    LimitedSizeDict,
+    register_request,
+    is_request_allowed,
+    is_ip_address_whitelisted,
+)
 
 from .connection import safe_send_message, conn
 from .globals import dbconn, providers, indicator_fetcher
@@ -48,11 +68,11 @@ from .handlers import (
 
 websocket_router = APIRouter()
 
-ip_conns = {}
+ip_conns: dict[str, int] = {}
 last_alert_created = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-ip_alerts = {}
-ip_requests = defaultdict(list)
-data_requests = defaultdict(list)
+ip_alerts: dict[str, int] = {}
+ip_requests: LimitedSizeDict[str, list[float]] = LimitedSizeDict(max_size=100000)
+data_requests: LimitedSizeDict[str, list[float]] = LimitedSizeDict(max_size=100000)
 
 
 @websocket_router.websocket("/websocket/")
@@ -63,7 +83,7 @@ async def websocket_endpoint(
 ):
     await conn.connect(websocket)
 
-    client_ip = websocket.client.host
+    client_ip = websocket.client.host if websocket.client else "unknown"
 
     if not is_ip_address_whitelisted(
         client_ip, Config.WHITELIST_IP
@@ -123,7 +143,10 @@ async def websocket_endpoint(
 
 
 async def handle_message(
-    websocket: WebSocket, data: dict, alert_queue: Queue, scanner_queue: Queue
+    websocket: WebSocket,
+    data: list[ClientMessage],
+    alert_queue: AlertQueue,
+    scanner_queue: ScannerQueue,
 ):
     handle_first = ["data"]
     tasks = []
@@ -147,7 +170,10 @@ async def handle_message(
 
 
 async def process_message(
-    websocket: WebSocket, d: dict, alert_queue: Queue, scanner_queue: Queue
+    websocket: WebSocket,
+    d: ClientMessage,
+    alert_queue: AlertQueue,
+    scanner_queue: ScannerQueue,
 ):
     global data_requests
     global last_alert_created
@@ -165,7 +191,7 @@ async def process_message(
         return _
 
     if d.get("type") in ["data", "data_history", "indicator", "indicator_history"]:
-        client_ip = websocket.client.host
+        client_ip = websocket.client.host if websocket.client else "unknown"
 
         if not is_ip_address_whitelisted(
             client_ip, Config.WHITELIST_IP
@@ -186,64 +212,66 @@ async def process_message(
 
     try:
         if d.get("type") == "search_data":
-            results = search_data_entities(dbconn, d.get("search"), type="data")
+            results = search_data_entities(
+                dbconn, str(d.get("search") or ""), type="data"
+            )
             await safe_send_message(
                 websocket, json.dumps({"type": "search_data_done", "results": results})
             )
 
         elif d.get("type") == "search_indicators":
-            results = search_data_entities(dbconn, d.get("search"), type="indicator")
+            results = search_data_entities(
+                dbconn, str(d.get("search") or ""), type="indicator"
+            )
             await safe_send_message(
                 websocket,
                 json.dumps({"type": "search_indicators_done", "results": results}),
             )
 
         elif d.get("type") == "data":
-
             stream = d.get("stream", True)
 
             if stream:
-                key = (d.get("source"), d.get("name"), d.get("interval"))
+                key = (d["source"], d["name"], d["interval"])
                 if key not in conn.get_data_subscriptions(websocket):
                     conn.add_data_subscription(websocket, key)
 
-            metadata = get_metadata(dbconn, d.get("source"), d.get("name"))
+            metadata = get_metadata(dbconn, d["source"], d["name"])
 
             await send_historical_data(
                 websocket,
-                d.get("source"),
-                d.get("name"),
-                d.get("interval"),
+                d["source"],
+                d["name"],
+                d["interval"],
                 d.get("count", 300),
                 metadata=metadata,
                 force_request_data=not stream,
             )
 
             if stream:
-                providers[d.get("source")].request(
+                providers[d["source"]].request(
                     {
                         "action": "start_streaming",
-                        "args": (id(websocket), d.get("name"), d.get("interval")),
+                        "args": (id(websocket), d["name"], d["interval"]),
                     }
                 )
 
         elif (
             d.get("type") == "data_history"
-            and d.get("name")
-            and d.get("interval")
-            and d.get("end")
+            and d.get("name") is not None
+            and d.get("interval") is not None
+            and d.get("end") is not None
         ):
             await send_historical_data(
                 websocket,
-                d.get("source"),
-                d.get("name"),
-                d.get("interval"),
-                d.get("count"),
-                d.get("end"),
+                d["source"],
+                d["name"],
+                d["interval"],
+                d["count"],
+                d["end"],
             )
 
         elif d.get("type") == "indicator" or d.get("type") == "indicator_history":
-
             stream = d.get("stream", True)
 
             if d.get("type") == "indicator":
@@ -259,32 +287,32 @@ async def process_message(
                     websocket,
                     indicator_fetcher,
                     message_type,
-                    d.get("id"),
-                    d.get("indicator"),
-                    d.get("inputs"),
-                    d.get("dataMap"),
+                    d.get("id", ""),
+                    d.get("indicator", {}),
+                    d.get("inputs", {}),
+                    d.get("dataMap", {}),
                     d.get("range", None),
                     d.get("count", 300),
                 )
             )
 
         elif d.get("type") == "optimize_indicator_params":
-            dm = d.get("dataMap")
+            dm = d.get("dataMap") or {}
             dm_first = dm[next(iter(dm.keys()))]
 
             asyncio.create_task(
                 _do_optimize_indicator_params(
                     websocket,
                     indicator_fetcher,
-                    d.get("strategy"),
-                    d.get("strategySettings"),
+                    d.get("strategy", ""),
+                    d.get("strategySettings", {}),
                     dm_first["source"],
                     dm_first["name"],
                     dm_first["interval"],
-                    d.get("indicator"),
-                    d.get("dataMap"),
+                    d.get("indicator", {}),
+                    d.get("dataMap", {}),
                     d.get("history", 300),
-                    d.get("dataProviderConfig"),
+                    d.get("dataProviderConfig", {}),
                 )
             )
 
@@ -296,7 +324,7 @@ async def process_message(
                     "%Y-%m-%d"
                 )  # update
 
-            client_ip = websocket.client.host
+            client_ip = websocket.client.host if websocket.client else "unknown"
 
             if (
                 not is_ip_address_whitelisted(client_ip, Config.WHITELIST_IP)
@@ -320,7 +348,11 @@ async def process_message(
             if client_ip in ip_alerts:
                 logging.info(f"{client_ip} number of alerts: {ip_alerts[client_ip]}")
 
-            task = {"action": "new_alert", "settings": d}
+            # The client's alert request carries the settings blob under the
+            # message root; the shape is documented by AlertSettings. The
+            # cast bridges the untyped client-JSON boundary once, here.
+            settings: AlertSettings = cast(AlertSettings, d)
+            task: AlertTask = {"action": "new_alert", "settings": settings}
             logging.info(f"Adding task {task['action']} to {alert_queue[0]}")
             trigger_alert_worker(alert_queue[0], task)
 
@@ -341,7 +373,7 @@ async def process_message(
                 "action": "scan",
                 "settings": d,
                 "client_id": id(websocket),
-                "client_ip": websocket.client.host,
+                "client_ip": websocket.client.host if websocket.client else "unknown",
             }
             logging.info(f"Adding task {task['action']} to {scanner_queue[0]}")
             try:
@@ -369,7 +401,7 @@ async def process_message(
 
         elif d.get("type") == "prompt":
 
-            client_ip = websocket.client.host
+            client_ip = websocket.client.host if websocket.client else "unknown"
             conversation_id = d.get("conversation_id")
             description = d.get("description")
             prompt = d.get("prompt")
@@ -393,7 +425,7 @@ async def process_message(
 
         elif d.get("type") == "prompt_reply":
 
-            client_ip = websocket.client.host
+            client_ip = websocket.client.host if websocket.client else "unknown"
             conversation_id = d.get("conversation_id")
             prompt = d.get("prompt")
             response = await query_reply(

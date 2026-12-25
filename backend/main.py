@@ -20,7 +20,7 @@ def main():
     from utils import find_free_port, get_private_ip
 
     free_port = find_free_port(Config.HOST, 8000)
-    Config.PORT = free_port
+    Config.PORT = str(free_port)
 
     def start_browser():
         import webbrowser

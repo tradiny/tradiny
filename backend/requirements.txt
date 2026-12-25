@@ -1,19 +1,51 @@
-fastapi 
-uvicorn
-websockets
-websocket-client
-fastapi-utils
-typing-inspect
-python-dotenv
-SQLAlchemy
-pywebpush
-openai>=1.0.0,<2
-httpx[http2]
-pygad
+# Backend dependencies, pinned to versions verified on Python 3.15.3.
+#
+# Updated 2026-12-23. Every package below installs and imports cleanly on
+# 3.15; pandas 3.1 / numpy 2.5 are the major-version jumps in this bump.
+#
+# Dropped (no longer imported anywhere in backend/):
+#   fastapi-utils, typing-inspect, cachetools, pyti, SQLAlchemy, setuptools
+#
+# Dropped in the async rewrite (2026-12-23):
+#   requests          -> replaced by httpx2 (xprob indicator, web push)
+#   websocket-client  -> replaced by the async `websockets` library
+#   python-binance    -> replaced by data_providers/binance_client.py (httpx2 + websockets)
+#   py-vapid          -> inlined into vapid.py (cryptography only)
+#   pywebpush         -> inlined into notifications/web_push.py (http_ece + httpx2)
+#   httpx             -> replaced by httpx2 everywhere except data_providers/bluefin.py,
+#                        which is unfinished dead code (not registered as a provider) and
+#                        is intentionally left untouched per the user.
+#
+# Note: pandas and numpy are not listed directly but are pulled in by
+# pandas-ta-classic; they are pinned here so the resolver cannot drift to a
+# different major on a future rebuild.
 
-python-binance
-polygon-api-client
-pyti
-pandas-ta-classic
-setuptools
-cachetools
+# --- web framework ---
+fastapi==0.168.4
+uvicorn==0.58.0
+starlette==1.11.2
+python-dotenv==1.2.4
+
+# --- data / numeric stack ---
+pandas==3.1.2
+numpy==2.5.5
+pandas-ta-classic==0.9.0
+
+# --- websocket clients / servers ---
+websockets==17.4
+
+# --- HTTP client (httpx2: pydantic/Tom Christie fork, HTTP/2 capable) ---
+httpx2[http2]==2.18.1
+
+# --- market data providers ---
+polygon-api-client==1.16.3
+
+# --- LLM ---
+openai>=1.0.0,<2
+
+# --- genetic algorithm / optimization ---
+pygad==3.9.2
+
+# --- push notification crypto (VAPID + Web Push payload encryption) ---
+http_ece==1.2.1
+cryptography==51.0.1

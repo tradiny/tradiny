@@ -10,13 +10,17 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
+from typing import Any
+
 from dotenv import load_dotenv
 import os
 
 load_dotenv()
 
 # Metadata for configuration variables: (name, default, description)
-CONFIG_FIELDS = [
+CONFIG_FIELDS: list[tuple[str, str, str]] = [
     ("HOST", "0.0.0.0", "Server host address"),
     ("PORT", "8000", "Server port number"),
     ("DB", "db.sqlite3", "Database file or URI"),
@@ -118,10 +122,47 @@ CONFIG_FIELDS = [
 
 
 class Config:
-    pass
+    # All configuration values are loaded from the environment by
+    # update_config_vars() below. They are declared here so type checkers see
+    # them; the values are overwritten at import time and on every .env reload.
+    HOST: str
+    PORT: str
+    DB: str
+    VAPID_KEY_PATH: str
+    CSV_FOLDER_PATH: str
+    CSV_DATE_COLUMN: str
+    CSV_DATE_COLUMN_FORMATTER: str
+    BINANCE_API_KEY: str
+    BINANCE_API_SECRET: str
+    POLYGON_IO_API_KEY: str
+    POLYGON_MARKETS: str
+    OPENAI_API_KEY: str
+    SMTP_EMAIL_FROM: str
+    SMTP_EMAIL_TO: str
+    SMTP_PASSWORD: str
+    SMTP_HOST: str
+    SMTP_PORT: str
+    RELEASE_HISTORICAL_CACHE_MINUTES: str
+    ALERT_WORKERS: str
+    INDICATOR_WORKERS: str
+    INDICATOR_CACHE_SIZE: str
+    INDICATOR_CACHE_TTL_SECONDS: str
+    SCANNER_WORKERS: str
+    MAX_CONCURRENT_SCANS_PER_IP: str
+    MAX_SCANS_PER_IP_PER_HOUR: str
+    MAX_SCAN_CANDIDATES: str
+    SCAN_QUEUE_SIZE: str
+    SCAN_BATCH_SIZE: str
+    MAX_REQUESTS_PER_IP_PER_HOUR: str
+    MAX_SIMULTANEOUS_CONNECTIONS_PER_IP: str
+    MAX_DATA_REQUESTS_PER_IP_PER_HOUR: str
+    MAX_OPENAI_REQUESTS_PER_IP_PER_HOUR: str
+    EXPIRE_ALERT_IN_MINUTES: str
+    MAX_ALERTS_PER_IP_PER_DAY: str
+    WHITELIST_IP: str
 
 
-def update_config_vars():
+def update_config_vars() -> None:
     global Config
 
     # Reflect the most recent .env changes

@@ -10,19 +10,23 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import warnings
 
-warnings.filterwarnings("ignore", module="pygad\..*")
+warnings.filterwarnings("ignore", module=r"pygad\..*")
 import random
 import pygad
-import websocket
 import logging
+
+from typing import Any, cast
 
 from app.fetcher import BlockingFetcher
 
 from ga.gene import Gene
 from ga.genetic_indicator import GeneticIndicatorFactory
 from ga.fitness.oscillator import OscillatorFitness
+from ga.async_websocket import AsyncWebsocketConnection
 
 
 class GA:
@@ -48,10 +52,16 @@ class GA:
         self.fitness = fitness
         self.parallel_processing = parallel_processing
         self.other_settings = other_settings
-        self.fetcher = BlockingFetcher(parallel_processing[1])
+        self.fetcher = BlockingFetcher(int(parallel_processing[1]))
 
-        self.best_solution = None
-        self.best_fitness = None
+        # pygad's best_solution() returns (solution, fitness, solution_genes);
+        # solution is a list of per-gene values (int | float | str). The pygad
+        # stubs annotate the return as tuple[None, None, None], so the unpacked
+        # values need a cast at this boundary.
+        best_solution: list[float | int | str] | None = None
+        self.best_solution = best_solution
+        best_fitness: float | None = None
+        self.best_fitness = best_fitness
         self.log = log
         self.debug = debug
 
@@ -77,8 +87,12 @@ class GA:
                     f"Best solution: {best_solution}"
                 )
 
-            best_solution = ga_instance.best_solution()[0]
-            fitness = ga_instance.best_solution()[1]
+            # pygad's stubs annotate best_solution() as tuple[None, None, None];
+            # at runtime it returns (solution, fitness, idx).
+            best_solution, fitness, _ = cast(
+                "tuple[list[float | int | str], float, int]",
+                ga_instance.best_solution(),
+            )
             if self.best_fitness is None or fitness > self.best_fitness:
                 self.best_fitness = fitness
                 self.best_solution = best_solution
@@ -133,7 +147,7 @@ def calculate(
         initial_population.append(ip)
 
     timeout = 10
-    ws = websocket.create_connection(ws_url, timeout=timeout)
+    ws = AsyncWebsocketConnection(ws_url, timeout=timeout)
 
     if strategy == "oscillator":
         fitness = OscillatorFitness(
@@ -148,6 +162,7 @@ def calculate(
             ws,
         )
     else:
+        ws.close()
         return None
 
     try:
@@ -168,7 +183,11 @@ def calculate(
         ws.close()
 
     inputs = {}
+    # ga.best_solution is only populated once a generation improved on the
+    # initial None; the GA always runs at least one generation, so it is a
+    # list by the time calculate() reads it.
+    solution = cast("list[float | int | str]", ga.best_solution)
     for i, input in enumerate(genetic_indicator.inputs):
-        inputs[input["name"]] = ga.best_solution[i]
+        inputs[input["name"]] = solution[i]
 
     return ga.best_fitness, inputs

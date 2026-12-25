@@ -13,14 +13,93 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import ProcessPoolExecutor, Future
-from typing import Any, Awaitable, Callable, Tuple
-from multiprocessing import Manager
+from concurrent.futures import ProcessPoolExecutor
+from typing import Any, Awaitable, Callable, TypeVar
 
-_shared_cache: dict[str, Any] | None = None  # set in each worker process
+from app_types import HistoricalDataCache
+
+# The executor is generic over the result type: whatever the submitted
+# callable returns is what the caller gets back. A TypeVar keeps that
+# relationship honest at every call site instead of collapsing to Any.
+R = TypeVar("R")
 
 
-def _init_worker(shared_cache):
+class BlockingFetcher:
+    """
+    Execute blocking callables in a pool of worker *processes* so the main
+    asyncio loop is never blocked by the GIL.
+
+    Usage
+    -----
+    fetcher = BlockingFetcher(max_workers=4)
+
+    # Blocking function
+    result = await fetcher.fetch(blocking_fn, (arg1, arg2))
+
+    # Coroutine
+    result = await fetcher.fetch_async(async_fn, (arg1, arg2))
+    """
+
+    def __init__(
+        self, max_workers: int = 4, *, shared_cache: HistoricalDataCache | None = None
+    ) -> None:
+        self._executor: ProcessPoolExecutor
+        if shared_cache is not None:
+            self._executor = ProcessPoolExecutor(
+                max_workers=max_workers,
+                initializer=_init_worker,  # passes cache to every worker
+                initargs=(shared_cache,),
+            )
+        else:
+            self._executor = ProcessPoolExecutor(max_workers=max_workers)
+
+    # --------------------------------------------------------------------- #
+    # Public methods                                                        #
+    # --------------------------------------------------------------------- #
+    async def fetch(
+        self,
+        fn: Callable[..., R],
+        args: tuple[Any, ...] | list[Any],  # no-any: executor accepts any callable's args
+    ) -> R:
+        """
+        Run a *synchronous* function in a worker process and return its result.
+        """
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[R] = loop.run_in_executor(self._executor, fn, *args)
+        return await future
+
+    async def fetch_async(
+        self,
+        async_fn: Callable[..., Awaitable[R]],
+        args: tuple[Any, ...] | list[Any],  # no-any: executor accepts any callable's args
+    ) -> R:
+        """
+        Run an *asynchronous* function/coroutine in a worker process and return
+        its result.
+        """
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[R] = loop.run_in_executor(
+            self._executor, _run_async_func, async_fn, args
+        )
+        return await future
+
+    def close(self, wait: bool = True) -> None:
+        """
+        Shut down the underlying ProcessPoolExecutor. Call this once your
+        application is terminating.
+        """
+        self._executor.shutdown(wait=wait)
+
+    def __del__(self) -> None:
+        # Ensure resources are freed if the user forgot to call `close`.
+        try:
+            self._executor.shutdown(wait=False)
+        except Exception:  # pragma: no cover
+            # Executor may already be gone during interpreter shutdown.
+            pass
+
+
+def _init_worker(shared_cache: HistoricalDataCache) -> None:
     """Executed once in every worker process – stores the shared cache."""
     global _shared_cache
     _shared_cache = shared_cache
@@ -32,7 +111,10 @@ def _init_worker(shared_cache):
     reset_indicator_result_cache()
 
 
-def get_shared_cache() -> dict[str, Any]:
+_shared_cache: HistoricalDataCache | None = None  # set in each worker process
+
+
+def get_shared_cache() -> HistoricalDataCache:
     """The historical-candle cache as seen from *this* process.
 
     Resolved lazily from ``app.globals`` rather than captured at import, so
@@ -54,8 +136,9 @@ def get_shared_cache() -> dict[str, Any]:
 
 
 def _run_async_func(
-    async_fn: Callable[..., Awaitable[Any]], args: Tuple[Any, ...]
-) -> Any:
+    async_fn: Callable[..., Awaitable[R]],
+    args: tuple[Any, ...] | list[Any],  # no-any: mirrors fetch_async's args
+) -> R:
     """
     Helper executed inside a *separate process*.
 
@@ -69,78 +152,3 @@ def _run_async_func(
         return new_loop.run_until_complete(async_fn(*args))
     finally:
         new_loop.close()
-
-
-class BlockingFetcher:
-    """
-    Execute blocking callables in a pool of worker *processes* so the main
-    asyncio loop is never blocked by the GIL.
-
-    Usage
-    -----
-    fetcher = BlockingFetcher(max_workers=4)
-
-    # Blocking function
-    result = await fetcher.fetch(blocking_fn, (arg1, arg2))
-
-    # Coroutine
-    result = await fetcher.fetch_async(async_fn, (arg1, arg2))
-    """
-
-    def __init__(
-        self, max_workers: int = 4, *, shared_cache: dict | None = None
-    ) -> None:
-        self._executor: ProcessPoolExecutor
-        if shared_cache is not None:
-            self._executor = ProcessPoolExecutor(
-                max_workers=max_workers,
-                initializer=_init_worker,  # passes cache to every worker
-                initargs=(shared_cache,),
-            )
-        else:
-            self._executor = ProcessPoolExecutor(max_workers=max_workers)
-
-    # --------------------------------------------------------------------- #
-    # Public methods                                                        #
-    # --------------------------------------------------------------------- #
-    async def fetch(
-        self,
-        fn: Callable[..., Any],
-        args: Tuple[Any, ...] | list[Any],
-    ) -> Any:
-        """
-        Run a *synchronous* function in a worker process and return its result.
-        """
-        loop = asyncio.get_running_loop()
-        future: Future[Any] = loop.run_in_executor(self._executor, fn, *args)
-        return await future
-
-    async def fetch_async(
-        self,
-        async_fn: Callable[..., Awaitable[Any]],
-        args: Tuple[Any, ...] | list[Any],
-    ) -> Any:
-        """
-        Run an *asynchronous* function/coroutine in a worker process and return
-        its result.
-        """
-        loop = asyncio.get_running_loop()
-        future: Future[Any] = loop.run_in_executor(
-            self._executor, _run_async_func, async_fn, args
-        )
-        return await future
-
-    def close(self, wait: bool = True) -> None:
-        """
-        Shut down the underlying ProcessPoolExecutor. Call this once your
-        application is terminating.
-        """
-        self._executor.shutdown(wait=wait)
-
-    def __del__(self) -> None:
-        # Ensure resources are freed if the user forgot to call `close`.
-        try:
-            self._executor.shutdown(wait=False)
-        except Exception:  # pragma: no cover
-            # Executor may already be gone during interpreter shutdown.
-            pass

@@ -10,13 +10,21 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
+from typing import Any
+
 import pandas as pd
 from datetime import datetime, timedelta, timezone
+
+from app_types import CachedData, Datapoint
 
 from .globals import lock, historical_data_cache
 
 
-def update_in_cache(source, name, interval, data):
+def update_in_cache(
+    source: str, name: str, interval: str, data: list[Datapoint]
+) -> None:
     cache_key = (source, name, interval)
     cached_data = historical_data_cache.get(cache_key, None)
     if cached_data:
@@ -24,7 +32,13 @@ def update_in_cache(source, name, interval, data):
             merge_data(source, name, interval, cached_data, data)
 
 
-def merge_data(source, name, interval, cached_data, new_klines):
+def merge_data(
+    source: str,
+    name: str,
+    interval: str,
+    cached_data: CachedData,
+    new_klines: list[Datapoint],
+) -> None:
     if len(new_klines) == 0:
         return  # nothing to update
 
@@ -36,7 +50,10 @@ def merge_data(source, name, interval, cached_data, new_klines):
     new_df = new_df.set_index("date")
 
     # Load cached data into a DataFrame, or create an empty DataFrame if cached_df is not present
-    if "cached_df" not in cached_data or cached_data["cached_df"].empty:
+    # The "not in" check is a runtime guard: cached_data is a cross-process
+    # Manager proxy and legacy cache entries written before cached_df existed
+    # can lack the key.
+    if "cached_df" not in cached_data or cached_data["cached_df"].empty:  # ty: ignore[redundant-condition-strict]
         cached_df = pd.DataFrame()
     else:
         cached_df = cached_data["cached_df"]

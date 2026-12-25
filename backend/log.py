@@ -10,12 +10,14 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import logging
 
 logger = logging.getLogger()
 
 
-def setup_logging():
+def setup_logging() -> None:
     global logger
 
     # Remove all existing handlers

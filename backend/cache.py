@@ -10,23 +10,31 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import json
 import logging
 import threading
 import time
 from collections import Counter
+from collections.abc import Callable
 from functools import wraps
 from hashlib import sha256
-from typing import Any, Callable
+from typing import Any, ClassVar, Generic, ParamSpec, TypeVar, cast
+
+from app_types import CachedData
+
+P = ParamSpec("P")
+R = TypeVar("R")
 
 
-def _serialize_params(*args, **kwargs) -> str:
+def _serialize_params(*args: object, **kwargs: object) -> str:
     """
     Convert (args, kwargs) into a deterministic, hashable string.
     Falls back to str(obj) when json can't handle the object.
     """
 
-    def to_jsonable(o):
+    def to_jsonable(o: object) -> object:
         try:
             json.dumps(o)
             return o
@@ -51,8 +59,8 @@ class _Suppressor:
 
     def __init__(self, min_interval: float = 60.0):
         self._lock = threading.Lock()
-        self._counts: Counter = Counter()
-        self._last_summary: dict = {}
+        self._counts: Counter[str] = Counter()
+        self._last_summary: dict[str, float] = {}
         self._min_interval = min_interval
 
     def record(self, key: str, now: float | None = None) -> None:
@@ -83,9 +91,9 @@ def suppress_repeated(message_key: str) -> None:
 def cached(
     maxsize: int = 1024,
     ttl: int | None = 600,
-    validator: Callable[[Any, tuple, dict], bool] | None = None,
-    shared_dict: "dict[str, Any] | None" = None,
-):
+    validator: Callable[[Any, tuple[Any, ...], dict[str, Any]], bool] | None = None,  # no-any: validator inspects the cached result and the wrapped call's args; the cached value type is the wrapped function's return, which ParamSpec cannot express at the factory level
+    shared_dict: dict[str, Any] | None = None,  # no-any: a multiprocessing Manager proxy; typeshed declares its members as *args/**kwargs -> Any, so no concrete dict type is expressible
+) -> Callable[[Callable[P, R]], Callable[P, R]]:
     """
     Decorator factory (multi-process aware):
 
@@ -100,21 +108,24 @@ def cached(
     # Ensure a sentinel exists for both code paths
     _MISS = object()
 
-    # ---------- choose backend ----------
+    # ty does not bind P/R to the concrete decorated function inside the
+    # factory, so the backend closures are typed against the cached value
+    # shape (CachedData for the only decorated function, send_indicator_data)
+    # and the wrapper narrows at the boundary.
     if shared_dict is None:
         # Per-process path. Each worker keeps its own LRU, so a hit is a local
         # dict lookup rather than an IPC round-trip to a manager process.
         from app.shared_store import indicator_result_cache
 
-        def _get(k):
+        def _get(k: str) -> CachedData | None:
             return indicator_result_cache().get(k)
 
-        def _put(k, v):
+        def _put(k: str, v: CachedData) -> None:
             indicator_result_cache().put(k, v)
 
     else:  # SHARED PATH
 
-        def _get(k):
+        def _get(k: str) -> CachedData | object:
             try:
                 exp, val = shared_dict[k]
             except KeyError:
@@ -124,7 +135,7 @@ def cached(
                 return _MISS
             return val
 
-        def _put(k, v):
+        def _put(k: str, v: CachedData) -> None:
             exp = None if ttl is None else time.time() + ttl
             shared_dict[k] = (exp, v)
             # naive size cap (no strict LRU) — avoid iterating the proxy
@@ -144,28 +155,35 @@ def cached(
 
     # ------------------------------------
 
-    def decorator(func):
+    def decorator(func: Callable[P, R]) -> Callable[P, R]:
         @wraps(func)
-        def wrapper(*args, **kwargs):
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
             key = _serialize_params(*args, **kwargs)
             val = _get(key)
             if val is not _MISS and val is not None:
                 try:
                     if validator is None or validator(val, args, kwargs):
-                        return val  # cache hit & still valid
-                except Exception as e:
-                    suppress_repeated(f"cache validator failed for {func.__name__}")
+                        return cast(R, val)  # cache hit & still valid
+                except Exception:
+                    # func.__name__ is not part of the Callable protocol; the
+                    # wrapped object is always a function in practice.
+                    suppress_repeated(
+                        f"cache validator failed for {getattr(func, '__name__', func)}"
+                    )
             # miss / invalid -------------------------------------------------------------------
-            val = func(*args, **kwargs)
+            result = func(*args, **kwargs)
             # Never store a failed computation. Caching None used to be
             # indistinguishable from a miss on the next lookup: the validator
             # ran against None, raised, and the entry was recomputed on every
             # single call forever. Leave the slot empty instead so the next
             # caller retries at most once per ttl.
-            if val is not None:
-                _put(key, val)
-            return val
+            if result is not None:
+                _put(key, cast(CachedData, result))
+            return result
 
         return wrapper
 
     return decorator
+
+# ``cached`` wraps any callable with the same signature; the ParamSpec keeps the
+# wrapped function's parameter list and return type intact at every call site.

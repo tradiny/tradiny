@@ -10,6 +10,8 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 from multiprocessing import freeze_support, set_start_method
 
 set_start_method("spawn")
@@ -17,7 +19,7 @@ from pathlib import Path
 from config import CONFIG_FIELDS, Config, update_config_vars
 
 
-def main():
+def main() -> None:
     freeze_support()
 
     env_file = Path(".env")

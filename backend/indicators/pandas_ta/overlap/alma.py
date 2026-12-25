@@ -41,7 +41,8 @@ class ALMA(Indicator):
         }
     ]
 
-    def calc(self, data, length, sigma, distribution_offset):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], length: str | int | float, sigma: str | int | float, distribution_offset: str | int | float) -> list[list[list[str | float]]]:
+
 
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns

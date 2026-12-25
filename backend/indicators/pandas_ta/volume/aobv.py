@@ -57,7 +57,8 @@ class AOBV(Indicator):
         },
     ]
 
-    def calc(self, data, fast, slow, max_lookback, min_lookback):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], fast: str | int | float, slow: str | int | float, max_lookback: str | int | float, min_lookback: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

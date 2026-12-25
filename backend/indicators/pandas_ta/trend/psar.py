@@ -47,7 +47,8 @@ class PSAR(Indicator):
         },
     ]
 
-    def calc(self, data, af0, af, max_af):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], af0: str | int | float, af: str | int | float, max_af: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

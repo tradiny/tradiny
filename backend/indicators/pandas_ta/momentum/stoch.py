@@ -59,7 +59,8 @@ class STOCH(Indicator):
         },
     ]
 
-    def calc(self, data, fast_k, slow_k, slow_d, mamode):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], fast_k: str | int | float, slow_k: str | int | float, slow_d: str | int | float, mamode: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

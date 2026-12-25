@@ -10,10 +10,15 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import logging
+from typing import cast
+
+from app_types import IndicatorCatalog, Rule
 
 
-def get_key(indicators, side, rule):
+def get_key(indicators: IndicatorCatalog, side: str, rule: Rule) -> tuple[str, str | None]:
     type_key = f"type{side}"
     if rule[type_key] == "indicator":
         indicator_key = f"indicator{side}"
@@ -39,9 +44,10 @@ def get_key(indicators, side, rule):
         return f"{rule[source]}-{rule[name]}-{rule[interval]}-{rule[key]}", label
     elif rule[type_key] == "value":
         return "value", None
+    return "", None
 
 
-def get_change(previous, current):
+def get_change(previous: float, current: float) -> float:
     if current == previous:
         return 0.0
     try:
@@ -50,27 +56,34 @@ def get_change(previous, current):
         return 0.0
 
 
-def _num(value):
+def _num(value: object) -> float | None:
     """Coerce a rule-side or data-side value to float; None if not numeric."""
     try:
-        return float(value)
+        return float(value)  # ty: ignore[invalid-argument-type]
     except (TypeError, ValueError):
         return None
 
 
-def evaluate(rules, operators):
-    rules = ["True" if rule else "False" for rule in rules]
+def evaluate(rules: list[bool], operators: list[str]) -> bool:
+    rule_strs: list[str] = ["True" if rule else "False" for rule in rules]
 
-    expression = [None] * (len(rules) + len(operators))
-    expression[::2] = rules
+    expression: list[str | None] = [None] * (len(rule_strs) + len(operators))
+    expression[::2] = rule_strs
     expression[1::2] = operators
 
-    expression = " ".join(expression)
+    joined = " ".join(str(part) for part in expression)
 
-    return eval(expression)
+    # The operators are client-supplied strings ("and"/"or"/...); eval yields
+    # a bool for any well-formed expression, so the result is bool by contract.
+    return cast(bool, eval(joined))
 
 
-def rules_evaluate(rules, operators, indicators, lastDataPoint):
+def rules_evaluate(
+    rules: list[Rule],
+    operators: list[str],
+    indicators: IndicatorCatalog,
+    lastDataPoint: dict[str, object],
+) -> tuple[bool, dict[str, float]]:
 
     rules_evaluated = []
     data_values = {}
@@ -105,9 +118,9 @@ def rules_evaluate(rules, operators, indicators, lastDataPoint):
             )
             return (False, {})
 
-        if l1:
+        if l1 is not None:
             data_values[l1] = v1
-        if l2:
+        if l2 is not None:
             data_values[l2] = v2
 
         if rule["comparator"] == "<":

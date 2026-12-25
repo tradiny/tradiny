@@ -91,10 +91,10 @@ class CustomEncoder:
                 np.uint64,
             ),
         ):
-            d = int(d)
+            d = int(d)  # ty: ignore[invalid-argument-type]
 
-        if isinstance(d, (np.float_, np.float16, np.float32, np.float64)):
-            d = float(d)
+        if isinstance(d, (np.float16, np.float32, np.float64)):
+            d = float(d)  # ty: ignore[invalid-argument-type]
 
         if isinstance(d, np.bool_):
             d = bool(d)

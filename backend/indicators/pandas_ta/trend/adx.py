@@ -56,7 +56,8 @@ class ADX(Indicator):
         {"name": "DMN", "y_axis": "adx", "render": {"color": "#ea5545"}},
     ]
 
-    def calc(self, data, length, lensig, mamode, scalar, drift):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], length: str | int | float, lensig: str | int | float, mamode: str | int | float, scalar: str | int | float, drift: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

@@ -10,8 +10,14 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import logging
 import asyncio
+from contextlib import asynccontextmanager
+from typing import AsyncGenerator, Awaitable, Callable
+
+from fastapi import FastAPI
 
 from provider import register_provider, initialize_providers
 from vapid import generate as generate_vapid_keys
@@ -22,14 +28,14 @@ from alert import init as alert_init
 from scanner import init as scanner_init
 
 
-def register_startup_action(action):
+def register_startup_action(action: Callable[[], Awaitable[None]]) -> None:
     startup_actions.append(action)
 
 
-def register_startup_actions(on_startup):
+def register_startup_actions(on_startup: Callable[[], None] | None = None) -> None:
     providers = initialize_providers()
 
-    async def startup_event():
+    async def startup_event() -> None:
         generate_vapid_keys()
 
         for provider in providers:
@@ -44,19 +50,29 @@ def register_startup_actions(on_startup):
     register_startup_action(startup_event)
 
 
-@app.on_event("startup")
-async def custom_startup():
+@asynccontextmanager
+async def lifespan(app_instance: FastAPI) -> AsyncGenerator[None, None]:
+    """FastAPI lifespan replacing the deprecated @app.on_event hooks.
+
+    On startup it runs every registered startup action (providers, vapid keys,
+    alert/scanner workers) and spawns the periodic task; on shutdown it cancels
+    the periodic task and awaits its completion.
+    """
     logging.info("Starting up...")
     # Execute all registered startup actions
     for action in startup_actions:
         await action()
     # Start periodic tasks
-    app.state.periodic_task_runner = asyncio.create_task(run_periodic_tasks())
+    app_instance.state.periodic_task_runner = asyncio.create_task(
+        run_periodic_tasks()
+    )
+    try:
+        yield
+    finally:
+        logging.info("Shutting down...")
+        # Cancel periodic tasks on shutdown
+        app_instance.state.periodic_task_runner.cancel()
+        await app_instance.state.periodic_task_runner
 
 
-@app.on_event("shutdown")
-async def custom_shutdown():
-    logging.info("Shutting down...")
-    # Cancel periodic tasks on shutdown
-    app.state.periodic_task_runner.cancel()
-    await app.state.periodic_task_runner
+app.router.lifespan_context = lifespan

@@ -46,7 +46,8 @@ class HWC(Indicator):
         },
     ]
 
-    def calc(self, data, na, nb, nc, nd, scalar):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], na: str | int | float, nb: str | int | float, nc: str | int | float, nd: str | int | float, scalar: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

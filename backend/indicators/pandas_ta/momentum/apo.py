@@ -54,7 +54,8 @@ class APO(Indicator):
 
     outputs = [{"name": "APO", "y_axis": "apo", "type": "line", "color": "green"}]
 
-    def calc(self, data, fast, slow, mamode):
+    def calc(self, data: np.ndarray[tuple[int, ...], np.dtype[np.generic]], fast: str | int | float, slow: str | int | float, mamode: str | int | float) -> list[list[list[str | float]]]:
+
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
         df.set_index(pd.DatetimeIndex(df["Date"]), inplace=True)

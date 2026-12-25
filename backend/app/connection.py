@@ -10,25 +10,33 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 import logging
-from typing import List, Dict, Tuple
+from typing import Any
 
 from fastapi import WebSocket
 from starlette.websockets import WebSocketState, WebSocketDisconnect
 
+from app_types import ClientMessage, IndicatorRequestMessage
+
 from .globals import clients, providers
+
+
+# A data subscription is (source, name, interval).
+DataSubscription = tuple[str, str, str]
 
 
 class ConnectionManager:
 
-    async def connect(self, websocket: WebSocket):
+    async def connect(self, websocket: WebSocket) -> None:
         await websocket.accept()
         clients[id(websocket)] = {
             "websocket": websocket,
             "subscriptions": {"data": [], "indicators": []},
         }
 
-    def disconnect(self, websocket: WebSocket):
+    def disconnect(self, websocket: WebSocket) -> None:
         subscriptions = self.get_data_subscriptions(websocket)
         for source, name, interval in subscriptions:
             if source in providers:
@@ -38,25 +46,30 @@ class ConnectionManager:
 
         clients.pop(id(websocket), None)
 
-    async def send_message(self, websocket: WebSocket, message: str):
+    async def send_message(self, websocket: WebSocket, message: str) -> None:
         if websocket.client_state == WebSocketState.CONNECTED:
             await websocket.send_text(message)
 
-    def add_data_subscription(self, websocket: WebSocket, subscription: Tuple):
+    def add_data_subscription(
+        self, websocket: WebSocket, subscription: DataSubscription
+    ) -> None:
         if id(websocket) in clients:
             clients[id(websocket)]["subscriptions"]["data"].append(subscription)
 
-    def get_data_subscriptions(self, websocket: WebSocket) -> List[Tuple]:
-        return clients.get(id(websocket), {"subscriptions": {"data": []}})[
-            "subscriptions"
-        ]["data"]
+    def get_data_subscriptions(self, websocket: WebSocket) -> list[DataSubscription]:
+        entry = clients.get(id(websocket))
+        if entry is None:
+            return []
+        return entry["subscriptions"]["data"]
 
-    def add_indicator_subscription(self, websocket: WebSocket, subscription: dict):
+    def add_indicator_subscription(
+        self, websocket: WebSocket, subscription: ClientMessage
+    ) -> None:
         if id(websocket) in clients:
             clients[id(websocket)]["subscriptions"]["indicators"].append(subscription)
 
 
-async def safe_send_message(websocket: WebSocket, message: str):
+async def safe_send_message(websocket: WebSocket, message: str) -> None:
     try:
         if websocket.client_state == WebSocketState.CONNECTED:
             await websocket.send_text(message)

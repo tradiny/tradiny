@@ -35,21 +35,26 @@ from __future__ import annotations
 import threading
 import time
 from collections import OrderedDict
-from typing import Any
+from typing import Generic, TypeVar
+
+from app_types import CachedData
+
+_KT = TypeVar("_KT")
+_VT = TypeVar("_VT")
 
 
-class BoundedLRUCache:
+class BoundedLRUCache(Generic[_KT, _VT]):
     """Thread-safe LRU with optional TTL. Local to one process by design."""
 
     def __init__(self, maxsize: int = 2000, ttl: float | None = None):
-        self._entries: "OrderedDict[Any, tuple[float | None, Any]]" = OrderedDict()
+        self._entries: OrderedDict[_KT, tuple[float | None, _VT]] = OrderedDict()
         self._maxsize = max(int(maxsize or 0), 0)
         self._ttl = ttl
         self._lock = threading.Lock()
         self.hits = 0
         self.misses = 0
 
-    def get(self, key: Any) -> Any:
+    def get(self, key: _KT) -> _VT | None:
         if self._maxsize <= 0:
             return None
         now = time.time()
@@ -67,7 +72,7 @@ class BoundedLRUCache:
             self.hits += 1
             return value
 
-    def put(self, key: Any, value: Any) -> None:
+    def put(self, key: _KT, value: _VT) -> None:
         if self._maxsize <= 0:
             return
         expires = None if self._ttl is None else time.time() + self._ttl
@@ -81,16 +86,16 @@ class BoundedLRUCache:
         with self._lock:
             return len(self._entries)
 
-    def stats(self) -> dict:
+    def stats(self) -> dict[str, int]:
         with self._lock:
             return {"size": len(self._entries), "hits": self.hits, "misses": self.misses}
 
 
-_indicator_cache: BoundedLRUCache | None = None
+_indicator_cache: BoundedLRUCache[str, CachedData] | None = None
 _indicator_cache_lock = threading.Lock()
 
 
-def _build_indicator_result_cache() -> BoundedLRUCache:
+def _build_indicator_result_cache() -> BoundedLRUCache[str, CachedData]:
     from config import Config
 
     return BoundedLRUCache(
@@ -99,7 +104,7 @@ def _build_indicator_result_cache() -> BoundedLRUCache:
     )
 
 
-def indicator_result_cache() -> BoundedLRUCache:
+def indicator_result_cache() -> BoundedLRUCache[str, CachedData]:
     """The calling process's own indicator result cache.
 
     Every worker process gets its own LRU. Caching is per-process rather than
@@ -108,9 +113,12 @@ def indicator_result_cache() -> BoundedLRUCache:
     indicator once, which is still far cheaper than the manager path.
     """
     global _indicator_cache
+    # ty cannot narrow a module-level global through a `global` reassignment,
+    # so it flags the inner check as redundant; it is the real guard against two
+    # threads building the cache concurrently.
     if _indicator_cache is None:
         with _indicator_cache_lock:
-            if _indicator_cache is None:
+            if _indicator_cache is None:  # ty: ignore[redundant-condition-strict]
                 _indicator_cache = _build_indicator_result_cache()
     return _indicator_cache
 

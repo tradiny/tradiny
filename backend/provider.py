@@ -10,40 +10,57 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
+from __future__ import annotations
+
 from threading import Thread, Event
 from multiprocessing import Process, Queue
+from typing import Any, override
 
 import os
 import signal
 import asyncio
-import concurrent.futures
 import time
 import logging
 from queue import Empty
+
+from app_types import ProviderMessage, Stream
 
 
 from config import Config
 from app.globals import providers
 from app.handlers import handle_message_from_provider
 
-# Per-provider request worker pool. These are plain I/O-bound HTTP calls, and a
-# full-book scan for one source is ~228 fetches; when two concurrent scans share
-# the same provider they interleave on this pool. 5 threads made two scans queue
-# behind each other (one starved past the scan budget), so size the pool for
-# several concurrent full-book scans instead of capping their parallelism. It is
-# also the restart threshold in MonitoringThread (HANDLER_WORKERS + 1), which
-# stays sane at this value.
-HANDLER_WORKERS = 32
+# Number of concurrent in-flight get_history requests a single provider may run.
+# These are plain I/O-bound HTTP calls; the provider process services them all on
+# one asyncio event loop, so this is now a loop-level concurrency limit rather
+# than a thread-pool size. It is also the restart threshold in MonitoringThread
+# (HANDLER_CONCURRENCY + 1), which stays sane at this value.
+HANDLER_CONCURRENCY = 32
 
 
 class MonitoringThread(Thread):
+    provider_class: type[Provider]
+    provider_config: str
+    threshold: int
+    no_response_timeout: int
+    check_interval: int
+
+    provider: Provider | None
+    provider_started_event: Event
+    last_response_time: float | None
+
+    monitoring_request_queue: Queue[str]
+    monitoring_response_queue: Queue[int]
+    request_queue: Queue[ProviderMessage]
+    response_queue: Queue[ProviderMessage]
+
     def __init__(
         self,
-        provider_class,
-        provider_config,
-        threshold=HANDLER_WORKERS + 1,
-        no_response_timeout=15 * 60,  # configurable, default 15 mins
-        check_interval=60,
+        provider_class: type[Provider],
+        provider_config: str,
+        threshold: int = HANDLER_CONCURRENCY + 1,
+        no_response_timeout: int = 15 * 60,  # configurable, default 15 mins
+        check_interval: int = 60,
     ):
         super(MonitoringThread, self).__init__()
         self.provider_class = provider_class
@@ -58,14 +75,15 @@ class MonitoringThread(Thread):
 
         self.create_queues()
 
-    def create_queues(self):
+    def create_queues(self) -> None:
         # Queue for communicating active request count
-        self.monitoring_request_queue = Queue()
-        self.monitoring_response_queue = Queue()
-        self.request_queue = Queue()
-        self.response_queue = Queue()
+        self.monitoring_request_queue = Queue[str]()
+        self.monitoring_response_queue = Queue[int]()
+        self.request_queue = Queue[ProviderMessage]()
+        self.response_queue = Queue[ProviderMessage]()
 
-    def run(self):
+    @override
+    def run(self) -> None:
         self.provider = self.initialize_provider()
         self.provider_started_event.set()
         self.last_response_time = time.time()
@@ -89,19 +107,11 @@ class MonitoringThread(Thread):
             except Empty:
 
                 # If we have not received anything for too long, restart anyway
-                if self.last_response_time is not None:
-                    elapsed = time.time() - self.last_response_time
-                    if elapsed >= self.no_response_timeout:
-                        logging.warning(
-                            f"No response received for {elapsed:.0f} seconds "
-                            f"(timeout={self.no_response_timeout}s). Restarting provider."
-                        )
-                        self.restart_provider()
-                        self.last_response_time = time.time()
-                else:
-                    # Safety fallback if we never got a response at all
+                elapsed = time.time() - (self.last_response_time or 0.0)
+                if elapsed >= self.no_response_timeout:
                     logging.warning(
-                        "Never received a response from provider. Restarting."
+                        f"No response received for {elapsed:.0f} seconds "
+                        f"(timeout={self.no_response_timeout}s). Restarting provider."
                     )
                     self.restart_provider()
                     self.last_response_time = time.time()
@@ -121,133 +131,250 @@ class MonitoringThread(Thread):
 
         return provider
 
-    def restart_provider(self):
-        os.kill(self.provider.pid, signal.SIGTERM)
-        self.provider.join()
+    def restart_provider(self) -> None:
+        provider = self.provider
+        if provider is not None and provider.pid is not None:
+            os.kill(provider.pid, signal.SIGTERM)
+            provider.join()
 
         self.provider_started_event.clear()
         self.provider = self.initialize_provider()
 
-    def wait_for_provider_start(self):
+    def wait_for_provider_start(self) -> None:
         self.provider_started_event.wait()
 
-    def request(self, message):
+    def request(self, message: ProviderMessage) -> None:
         self.request_queue.put(message)
 
 
 class Provider(Process):
+    # Subclasses define these; the base class only declares them so type
+    # checking of the shared run/dispatch machinery works. ``streams`` is not
+    # declared here because dict is invariant in its value type and each
+    # provider uses a different stream class (BinanceStream, HyperliquidStream,
+    # or a channel-name string for polygon). The base ``_drain_streams`` uses
+    # getattr() to access it, so no declaration is needed.
+    key: str
+    type: str
+
+    active_requests: int
+
+    def init(self) -> None:
+        """Hook for subclasses to set up their client/streams."""
+        ...
+
+    async def start_streaming(self, *args, **kwargs) -> None:
+        """Hook for subclasses to open a stream for (symbol, interval)."""
+        ...
+
+    async def on_close(self, *args, **kwargs) -> None:
+        """Hook for subclasses to handle a stream close."""
+        ...
+
+    async def no_update(self, *args, **kwargs) -> None:
+        """Hook for subclasses to handle a missing-update notification."""
+        ...
+
+    async def get_history(self, *args, **kwargs):
+        """Hook for subclasses to fetch historical klines."""
+        ...
+
+    monitoring_request_queue: Queue[str]
+    monitoring_response_queue: Queue[int]
+    request_queue: Queue[ProviderMessage]
+    response_queue: Queue[ProviderMessage]
+
     def __init__(self):
         super(Provider, self).__init__()
 
         self.active_requests = 0
 
-    def set_monitoring_request_queue(self, queue):
+    def set_monitoring_request_queue(self, queue: Queue[str]) -> None:
         self.monitoring_request_queue = queue
 
-    def set_monitoring_response_queue(self, queue):
+    def set_monitoring_response_queue(self, queue: Queue[int]) -> None:
         self.monitoring_response_queue = queue
 
-    def set_request_queue(self, queue):
+    def set_request_queue(self, queue: Queue[ProviderMessage]) -> None:
         self.request_queue = queue
 
-    def set_response_queue(self, queue):
+    def set_response_queue(self, queue: Queue[ProviderMessage]) -> None:
         self.response_queue = queue
 
-    def run(self):
+    def run_async(self, coro):
+        """Run a provider coroutine from a synchronous caller.
+
+        Provider data-fetching methods (get_dataset, get_history, ...) are
+        coroutine functions because the provider process runs a single asyncio
+        event loop. When the *parent* process needs their result synchronously
+        (e.g. populate.py building the data-entity catalog), it has no running
+        loop, so we spin one up here and drive the coroutine to completion.
+        """
+        return asyncio.run(coro)
+
+    @override
+    def run(self) -> None:
         logging.info(f"Starting provider {self.key}.")
         self.init()
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=HANDLER_WORKERS
-        ) as executor:
-            while True:
 
-                try:
-                    request = self.monitoring_request_queue.get_nowait()
-                    if request == "get_active_requests":
-                        self.monitoring_response_queue.put(self.active_requests)
+        # Each provider process runs a single asyncio event loop. All I/O (HTTP
+        # history fetches and websocket streams) is async, so there is no thread
+        # pool here — the loop services concurrent requests via tasks. The
+        # process boundary is what keeps a stuck/crashed provider from taking the
+        # whole server down (MonitoringThread restarts it).
+        try:
+            asyncio.run(self._event_loop())
+        except KeyboardInterrupt:
+            pass
 
-                except Empty:
-                    pass
-                except Exception as e:
-                    logging.error(f"Error: {e}")
+    async def _event_loop(self) -> None:
+        # Concurrency limit for in-flight get_history requests, matching the old
+        # thread-pool size. Streams run as long-lived tasks outside this limit.
+        semaphore = asyncio.Semaphore(HANDLER_CONCURRENCY)
 
-                try:
-                    self.active_requests += 1
-                    message = self.request_queue.get(timeout=5)
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
 
-                    if message["action"] == "stop":
-                        break
-
-                    if message["action"] == "start_streaming":
-                        self.start_streaming(*message["args"])
-
-                    elif message["action"] == "on_close":
-                        self.on_close(*message["args"])
-
-                    elif message["action"] == "no_update":
-                        self.no_update(*message["args"])
-
-                    else:
-                        executor.submit(self.handle_message, message)
-                except Empty:
-                    continue
-                except Exception as e:
-                    logging.error(f"Error: {e}")
-                finally:
-                    self.active_requests -= 1
-
-    def handle_message(self, message):
-        self.active_requests += 1
-
-        if message["action"] == "get_history":
+        def _poll_monitoring() -> None:
             try:
-                new_klines = self.get_history(*message["args"])
+                request = self.monitoring_request_queue.get_nowait()
+                if request == "get_active_requests":
+                    self.monitoring_response_queue.put(self.active_requests)
+            except Empty:
+                pass
             except Exception as e:
-                new_klines = []
-                logging.info(f"Error get history: {e}")
+                logging.error(f"Error polling monitoring queue: {e}")
+            finally:
+                if not stop_event.is_set():
+                    loop.call_later(1.0, _poll_monitoring)
 
-            self.respond(
-                {
-                    "action": "history",
-                    "ws_client": message["ws_client"],
-                    "source": self.key,
-                    "name": message["name"],
-                    "interval": message["interval"],
-                    "metadata": message["metadata"],
-                    "message_type": message["message_type"],
-                    "count": message["count"],
-                    "end": message["end"],
-                    "range": message["range"],
-                    "new_klines": new_klines,
-                    "future_key": message["future_key"],
-                }
-            )
+        def _poll_requests() -> None:
+            # Drain the request queue without blocking the loop on a thread:
+            # mp.Queue.get_nowait() is non-blocking, so we poll it on a timer.
+            try:
+                while True:
+                    message = self.request_queue.get_nowait()
+                    asyncio.create_task(self._dispatch(semaphore, stop_event, message))
+            except Empty:
+                pass
+            except Exception as e:
+                logging.error(f"Error polling request queue: {e}")
+            finally:
+                if not stop_event.is_set():
+                    loop.call_later(0.1, _poll_requests)
 
-        else:
-            logging.info(f"Unknown action: {message['action']}")
+        _poll_monitoring()
+        _poll_requests()
 
-        self.active_requests -= 1
+        await stop_event.wait()
+        await self._drain_streams()
 
-    def stop_process(self):
+    async def _dispatch(
+        self,
+        semaphore: asyncio.Semaphore,
+        stop_event: asyncio.Event,
+        message: ProviderMessage,
+    ) -> None:
+        try:
+            self.active_requests += 1
+
+            if message["action"] == "stop":
+                stop_event.set()
+                return
+
+            if message["action"] == "start_streaming":
+                await semaphore.acquire()
+                try:
+                    await self.start_streaming(*message["args"])
+                finally:
+                    semaphore.release()
+
+            elif message["action"] == "on_close":
+                await semaphore.acquire()
+                try:
+                    await self.on_close(*message["args"])
+                finally:
+                    semaphore.release()
+
+            elif message["action"] == "no_update":
+                await semaphore.acquire()
+                try:
+                    await self.no_update(*message["args"])
+                finally:
+                    semaphore.release()
+
+            else:
+                await self._handle_message(semaphore, message)
+        finally:
+            self.active_requests -= 1
+
+    async def _drain_streams(self) -> None:
+        # Close any provider-level websocket streams still open so the process
+        # can exit cleanly. Providers expose their streams via a class attribute.
+        streams = getattr(type(self), "streams", None)
+        if isinstance(streams, dict):
+            for stream in list(streams.values()):
+                try:
+                    await stream.stop()
+                except Exception as e:
+                    logging.warning(f"Error stopping stream on shutdown: {e}")
+
+    async def _handle_message(
+        self, semaphore: asyncio.Semaphore, message: ProviderMessage
+    ) -> None:
+        async with semaphore:
+            self.active_requests += 1
+
+            if message["action"] == "get_history":
+                try:
+                    new_klines = await self.get_history(*message["args"])
+                except Exception as e:
+                    new_klines = []
+                    logging.info(f"Error get history: {e}")
+
+                self.respond(
+                    {
+                        "action": "history",
+                        "ws_client": message["ws_client"],
+                        "source": self.key,
+                        "name": message["name"],
+                        "interval": message["interval"],
+                        "metadata": message["metadata"],
+                        "message_type": message["message_type"],
+                        "count": message["count"],
+                        "end": message["end"],
+                        "range": message["range"],
+                        "new_klines": new_klines,
+                        "future_key": message["future_key"],
+                    }
+                )
+
+            else:
+                logging.info(f"Unknown action: {message['action']}")
+
+            self.active_requests -= 1
+
+    def stop_process(self) -> None:
         self.response_queue.put({"action": "stop"})
-        self.process.join()
+        self.join()
 
-    def request(self, message):
+    def request(self, message: ProviderMessage) -> None:
         self.request_queue.put(message)
 
-    def respond(self, message):
+    def respond(self, message: ProviderMessage) -> None:
         self.response_queue.put(message)
 
 
-def register_provider(provider):
-    providers[provider.provider.key] = provider
+def register_provider(provider: MonitoringThread) -> None:
+    if provider.provider is not None:
+        providers[provider.provider.key] = provider
 
     asyncio.ensure_future(handle_message_from_provider(provider))
 
 
 def initialize_provider(
-    config_key, provider_module, provider_class, require_api_key=True
-):
+    config_key: str, provider_module: str, provider_class: str, require_api_key: bool = True
+) -> MonitoringThread | None:
     if require_api_key:
         if not getattr(Config, config_key):
             return None
@@ -266,8 +393,8 @@ def initialize_provider(
     return monitor
 
 
-def initialize_providers():
-    _providers = []
+def initialize_providers() -> list[MonitoringThread]:
+    _providers: list[MonitoringThread] = []
     provider_configs = [
         ("CSV_FOLDER_PATH", "data_providers.csv", "CSVProvider", True),
         ("POLYGON_IO_API_KEY", "data_providers.polygon", "PolygonProvider", True),

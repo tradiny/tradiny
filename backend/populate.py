@@ -9,8 +9,11 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
-import db
+from __future__ import annotations
+
 import logging
+
+import db
 from log import setup_logging
 
 setup_logging()
@@ -18,13 +21,13 @@ setup_logging()
 from config import Config
 
 
-def populate_from_provider(api_key, provider_class):
+def populate_from_provider(api_key: str, provider_class: type) -> None:
     if api_key:
         provider = provider_class()
         db.populate_database_from_provider(Config.DB, provider)
 
 
-def main():
+def main() -> None:
 
     providers = [
         (Config.CSV_FOLDER_PATH, "data_providers.csv.CSVProvider"),

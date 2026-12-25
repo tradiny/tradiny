@@ -80,18 +80,18 @@ class SQUEEZEPRO(Indicator):
 
     def calc(
         self,
-        data,
-        bb_length,
-        bb_std,
-        kc_length,
-        kc_scalar_wide,
-        kc_scalar_normal,
-        kc_scalar_narrow,
-        mom_length,
-        mom_smooth,
-        use_tr,
-        mamode,
-    ):
+        data: np.ndarray[tuple[int, ...], np.dtype[np.generic]],
+        bb_length: str | int | float,
+        bb_std: str | int | float,
+        kc_length: str | int | float,
+        kc_scalar_wide: str | int | float,
+        kc_scalar_normal: str | int | float,
+        kc_scalar_narrow: str | int | float,
+        mom_length: str | int | float,
+        mom_smooth: str | int | float,
+        use_tr: str | int | float,
+        mamode: str | int | float,
+    ) -> list[list[list[str | float]]]:
 
         df = pd.DataFrame(data)
         df.columns = ["Date"] + self.columns
@@ -132,7 +132,7 @@ class SQUEEZEPRO(Indicator):
         df.dropna()
         # help(df.ta)
 
-        out = [
+        out: list[list[list[str | float]]] = [
             [[r["Date"], r[sqz_pro]] for r in df.to_dict(orient="records")],
             [[r["Date"], r[sqz_pro_on_wide]] for r in df.to_dict(orient="records")],
             [[r["Date"], r[sqz_pro_on_normal]] for r in df.to_dict(orient="records")],

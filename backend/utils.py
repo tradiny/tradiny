@@ -10,16 +10,21 @@
 #
 # For full details, see the LICENSE.md file in the root directory of this project.
 
-from datetime import datetime, timedelta, timezone
-import pandas as pd
-import time
+from __future__ import annotations
+
 import socket
-
-from pathlib import Path
 import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, cast
+
+import pandas as pd
+
+from app_types import BarRecord, CachedData
 
 
-def find_free_port(host, start_port=8000):
+def find_free_port(host: str, start_port: int = 8000) -> int:
     port = start_port
     while True:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -28,27 +33,31 @@ def find_free_port(host, start_port=8000):
             port += 1
 
 
-def get_private_ip():
+def get_private_ip() -> str:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    private_ip = "127.0.0.1"  # Fallback to localhost in case of error.
     try:
         # Connect to an external server, here Google DNS, just to determine the network interface.
         s.connect(("8.8.8.8", 80))
-        private_ip = s.getsockname()[0]
+        # typeshed types getsockname() as Any, so cast the IP tuple element.
+        private_ip = cast(str, s.getsockname()[0])
     except Exception:
-        private_ip = "127.0.0.1"  # Fallback to localhost in case of error.
+        pass
     finally:
         s.close()
     return private_ip
 
 
 # Get the base path, works for both bundled and non-bundled modes
-def resource_path(relative_path):
+def resource_path(relative_path: str | Path) -> Path:
     # PyInstaller creates a temp folder and stores path in _MEIPASS
     base_path = getattr(sys, "_MEIPASS", Path("."))
     return Path(base_path).joinpath(relative_path)
 
 
-def determine_data_needs(cached_data, start_time, end_time):
+def determine_data_needs(
+    cached_data: CachedData | None, start_time: datetime, end_time: datetime
+) -> tuple[datetime | None, datetime | None]:
     # Convert start_time and end_time to datetime objects
     if isinstance(start_time, str):
         start_time = pd.to_datetime(start_time).replace(tzinfo=timezone.utc)
@@ -56,7 +65,7 @@ def determine_data_needs(cached_data, start_time, end_time):
         end_time = pd.to_datetime(end_time).replace(tzinfo=timezone.utc)
 
     # If cached_df is empty, return the full range
-    if "cached_df" not in cached_data or cached_data["cached_df"].empty:
+    if cached_data is None or cached_data["cached_df"].empty:
         return start_time, end_time
 
     # Extract the first and last dates from the cached DataFrame
@@ -71,13 +80,9 @@ def determine_data_needs(cached_data, start_time, end_time):
     return start_needed, end_needed
 
 
-def get_last_n_items(cached_data, n):
+def get_last_n_items(cached_data: CachedData | None, n: int) -> list[BarRecord]:
     # Ensure 'cached_df' exists in cached_data and is not empty
-    if (
-        cached_data is None
-        or "cached_df" not in cached_data
-        or cached_data["cached_df"].empty
-    ):
+    if cached_data is None or cached_data["cached_df"].empty:
         return []
 
     # Get the last n items from the DataFrame
@@ -93,12 +98,16 @@ def get_last_n_items(cached_data, n):
     # Convert the DataFrame to a list of dictionaries
     data_to_return = last_n_df.to_dict("records")
 
-    return data_to_return
+    return cast(list[BarRecord], data_to_return)
 
 
-def filter_data(cached_data, required_start_time, required_end_time):
+def filter_data(
+    cached_data: CachedData | None,
+    required_start_time: str | datetime,
+    required_end_time: str | datetime,
+) -> list[BarRecord]:
     # Ensure 'cached_df' exists in cached_data
-    if "cached_df" not in cached_data or cached_data["cached_df"].empty:
+    if cached_data is None or cached_data["cached_df"].empty:
         return []
 
     # Convert start and end times to datetime
@@ -119,13 +128,17 @@ def filter_data(cached_data, required_start_time, required_end_time):
     filtered_df = filtered_df.reset_index()
     filtered_df["date"] = filtered_df["date"].dt.strftime("%Y-%m-%d %H:%M:%S")
 
-    # Convert the filtered DataFrame to a list of dictionaries
+    # Convert the DataFrame to a list of dictionaries
     data_to_return = filtered_df.to_dict("records")
 
-    return data_to_return
+    return cast(list[BarRecord], data_to_return)
 
 
-def filter_df(df, required_start_time, required_end_time):
+def filter_df(
+    df: pd.DataFrame,
+    required_start_time: str | datetime,
+    required_end_time: str | datetime,
+) -> pd.DataFrame:
     # Convert start and end times to datetime
     required_start_time = pd.to_datetime(required_start_time)
     required_end_time = pd.to_datetime(required_end_time)
@@ -136,7 +149,7 @@ def filter_df(df, required_start_time, required_end_time):
         required_end_time = required_end_time.tz_convert(None)
 
     # Filter cached_df within the required time range
-    filtered_df = df.loc[required_start_time:required_end_time].copy()
+    filtered_df = cast(pd.DataFrame, df.loc[required_start_time:required_end_time].copy())
 
     # Convert the index back to a column and convert dates to strings
     filtered_df = filtered_df.reset_index()
@@ -145,7 +158,7 @@ def filter_df(df, required_start_time, required_end_time):
     return filtered_df
 
 
-def get_interval_duration(interval):
+def get_interval_duration(interval: str) -> int:
     # Return the duration in minutes for a given interval
     interval_to_minutes = {
         "1m": 1,
@@ -166,7 +179,13 @@ def get_interval_duration(interval):
     return interval_to_minutes.get(interval, 0)
 
 
-def get_lookback_period(interval, from_time=datetime.utcnow(), count=300):
+def get_lookback_period(
+    interval: str, from_time: datetime | None = None, count: int = 300
+) -> datetime:
+    # datetime.utcnow() is deprecated on 3.15 and returns a naive datetime;
+    # every caller passes a tz-aware value anyway, so default to UTC-aware.
+    if from_time is None:
+        from_time = datetime.now(timezone.utc)
     # Mapping interval names to their total minutes
     interval_to_minutes = {
         "1m": 1,
@@ -186,7 +205,7 @@ def get_lookback_period(interval, from_time=datetime.utcnow(), count=300):
     }
 
     minutes = interval_to_minutes.get(interval)
-    if not minutes:
+    if minutes is None:
         raise ValueError("Unsupported interval")
 
     total_minutes = minutes * count
@@ -195,7 +214,7 @@ def get_lookback_period(interval, from_time=datetime.utcnow(), count=300):
     return start_time  # Format the datetime to string
 
 
-def get_current_date(interval):
+def get_current_date(interval: str) -> str:
     intervals = {
         "1m": 1,
         "3m": 3,
@@ -239,7 +258,9 @@ def get_current_date(interval):
     return current_candle_start.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def generate_method_key(method_name, *args, **kwargs):
+def generate_method_key(
+    method_name: str, *args: object, **kwargs: object
+) -> str:
     # Convert positional arguments to strings
     args_str = "_".join(str(arg) for arg in args)
 
