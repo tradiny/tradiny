@@ -279,7 +279,7 @@ async def scan(dbconn, d, client_id, websocket):
         data_entries = [
             e
             for e in data_entries
-            if str((json.loads(e.get("details") or "{}")).get("source", "")).strip().casefold()
+            if str(e.get("details", {}).get("source", "")).strip().casefold()
             == requested_source
         ]
 
@@ -353,7 +353,8 @@ async def scan(dbconn, d, client_id, websocket):
         requests = []
         di_list = []
         for db_entry in chunk:
-            details = json.loads(db_entry["details"])
+            # details is already a parsed dict (db.unserialize_data_entity).
+            details = db_entry["details"]
             source = details["source"]
             name = details["name"]
             di, data_request = _build_data_request(d, source, name)
@@ -370,7 +371,8 @@ async def scan(dbconn, d, client_id, websocket):
         for j, (db_entry, di) in enumerate(zip(chunk, di_list)):
             last_data_point, errors = fetched[j]
 
-            details = json.loads(db_entry["details"])
+            # details is already a parsed dict (db.unserialize_data_entity).
+            details = db_entry["details"]
             name_label = di.get("name_label") or details.get(
                 "name_label", details["name"]
             )

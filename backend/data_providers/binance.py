@@ -211,10 +211,17 @@ class BinanceProvider(Provider):
             if (symbol, interval) not in BinanceProvider.ws_clients:
                 BinanceProvider.ws_clients[(symbol, interval)] = []
 
-            if ws_client not in BinanceProvider.ws_clients[(symbol, interval)]:
+            newly_added = ws_client not in BinanceProvider.ws_clients[
+                (symbol, interval)
+            ]
+            if newly_added:
                 BinanceProvider.ws_clients[(symbol, interval)].append(ws_client)
 
-                await self._start_binance_stream(symbol, interval)
+        # _start_binance_stream acquires the same non-reentrant lock, so it must
+        # run OUTSIDE the `with` block above; holding it here deadlocked the
+        # provider child's event loop on the second acquire.
+        if newly_added:
+            await self._start_binance_stream(symbol, interval)
 
     def format_datapoint(self, symbol: str, interval: str, k: RawKline) -> Datapoint:
         date_str = datetime.fromtimestamp(k[0] / 1000, timezone.utc).strftime(

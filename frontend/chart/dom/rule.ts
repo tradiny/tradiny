@@ -98,7 +98,12 @@ export class DOMRuleHandler {
   }
 
   token(): void {
-    this.chart.dataProvider.getVapidPublicKey((key: string) => {
+    // The wire payload is `{ publicKey: <base64url> }`, not a bare string.
+    this.chart.dataProvider.getVapidPublicKey((payload: unknown) => {
+      const key =
+        typeof payload === "string"
+          ? payload
+          : ((payload as { publicKey?: string } | null)?.publicKey ?? "");
       function urlB64ToUint8Array(base64String: string): Uint8Array {
         const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
         const base64 = (base64String + padding)

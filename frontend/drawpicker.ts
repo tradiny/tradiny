@@ -35,7 +35,7 @@ interface DrawingHandlerLike {
 interface ChartLike {
   drawingHandler: DrawingHandlerLike;
   features: string[];
-  controlsEl: { node(): HTMLElement };
+  controlsEl: { node(): HTMLElement | null };
   back(): void;
 }
 
@@ -153,7 +153,7 @@ export class DrawPicker {
       }
     }
 
-    this.chart.controlsEl.node().appendChild(this.container);
+    this.chart.controlsEl.node()!.appendChild(this.container);
   }
 
   closeControls(): void {

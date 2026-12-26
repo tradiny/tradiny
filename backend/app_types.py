@@ -359,12 +359,13 @@ class NewAlert(TypedDict):
 
 class DataEntityRow(TypedDict):
     """One row of the ``data_entities`` table, as returned by
-    db.search_data_entities. ``details`` is the JSON-serialized catalog entry
-    (source, name, intervals, ...) and its shape is provider-defined."""
+    db.search_data_entities. ``details`` is the catalog entry (source, name,
+    intervals, ...) deserialized by db.unserialize_data_entity; its shape is
+    provider-defined."""
 
     id: str
     name: str
-    details: str  # JSON-serialized; use json.loads() to parse
+    details: dict[str, object]
     type: str
 
 

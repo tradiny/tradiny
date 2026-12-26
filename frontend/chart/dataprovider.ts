@@ -552,9 +552,17 @@ export class DataProvider {
     /* eslint-enable no-unreachable */
   }
 
+  dataCount = 0;
+
   _updateDataCount(): void {
-    // Reserved for future use: count of data sources in config.data
-    // Currently unused but kept for potential future feature work
+    // Count of data sources; DataHandler.onData reads this to decide whether
+    // the cache can be updated partially or must be fully rebuilt (the old
+    // JS implementation counted `type: "data"` entries on every addData).
+    if (this.config?.data && Array.isArray(this.config.data)) {
+      this.dataCount = this.config.data.filter(
+        (object) => object.type === "data",
+      ).length;
+    }
   }
 
   /**
@@ -594,7 +602,13 @@ export class DataProvider {
 
   addData(data: DataProviderEntry, onData: DataSubscriptionCallback): void {
     // new data
-    this._onData[`${data.type === "data" ? data.source : data.id}-${data.type}`] = onData;
+    // The data_init handler looks callbacks up by `source-name-data`, so the
+    // key here must be built the same way. Indicators never go through this
+    // path (addIndicator stores them by id), but the union type still demands
+    // narrowing before the bracket access.
+    const source = data.type === "data" ? data.source : data.id;
+    const name = data.type === "data" ? data.name : "";
+    this._onData[`${source}-${name}-${data.type}`] = onData;
     this.config.data!.push(data);
     this._updateDataCount();
     let d = JSON.parse(JSON.stringify(data)); // deep copy
@@ -906,12 +920,6 @@ export class DataProvider {
           this.updated(updatedKeys, undefined, right, undefined, undefined);
           break;
         }
-
-        case "data_search":
-          if (this._onSearchDataDone) {
-            this._onSearchDataDone(message.data);
-          }
-          break;
 
         case "indicator_inputs":
           if (this._onCalculatedIndicatorInputs) {

@@ -119,13 +119,15 @@ export class SaveHandler {
       return;
     }
 
-    if (this.chart.panes) {
+    // The wipe empties the container; the array check must happen after it,
+    // not gate it, or a chart saved before the DOM was built skips the wipe.
+    if (this.chart.d3ContainerEl) {
       this.chart.dataProvider.close();
       this.chart.interactionHandler?.disableAllInteractions();
       this.chart.dataProvider.disableEvents();
 
       // remove all panes
-      for (let i = 0; i < this.chart.panes.length; i++) {
+      for (let i = 0; i < (this.chart.panes?.length ?? 0); i++) {
         this.chart.operationsHandler?._removePane(0, false);
       }
 

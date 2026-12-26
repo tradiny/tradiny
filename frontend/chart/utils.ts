@@ -438,6 +438,11 @@ export class Utils {
     newStr: string,
     visited: Map<object, unknown> = new Map(),
   ): T {
+    if (typeof obj === "string") {
+      return (
+        obj.includes(oldStr) ? obj.replace(oldStr, newStr) : obj
+      ) as unknown as T;
+    }
     if (typeof obj !== "object" || obj === null) {
       return obj;
     }

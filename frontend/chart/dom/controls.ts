@@ -607,15 +607,15 @@ export class DOMControlsHandler {
     this._win?.closePopup();
 
     const found = this._data?.find((item) => item.id === id);
-    if (found) {
-      this._data = [found];
-    } else {
-      this._data = this.getFrequentlyUsed().data;
-    }
-    const entry = this._data.find((item) => item.id === id);
+    const entry =
+      found ?? this.getFrequentlyUsed().data.find((item) => item.id === id);
     if (!entry) {
       return;
     }
+    // Narrow to the clicked entry: addData() reads `_data[0]`, so leaving the
+    // full list here would add whichever entity sorts first, not the one
+    // whose row the user clicked.
+    this._data = [entry];
 
     if (
       !this.chart.panes ||
@@ -627,7 +627,7 @@ export class DOMControlsHandler {
         "data",
         {
           self: this.chart,
-          data: this._data,
+          data: entry,
           y_axes: this.getYAxesFromOutputs(entry.details.outputs),
           title: entry.details.name,
         },
@@ -1103,10 +1103,7 @@ export class DOMControlsHandler {
   }
 
   drawSelect(): void {
-    new DrawPicker(
-      { icon: this.domHandler.icon },
-      () => {},
-    );
+    new DrawPicker(this.domHandler, () => {});
   }
 
   gridSelect(): void {
@@ -1370,12 +1367,21 @@ export class DOMControlsHandler {
   // TODO move to saveHandler
   getFrequentlyUsed(): { data: DataEntity[]; indicator: IndicatorDefinition[] } {
     const frequentlyUsed: { data: DataEntity[]; indicator: IndicatorDefinition[] } = { data: [], indicator: [] };
+    // The stored record is `{ data: { data, source, name, interval } }`; the
+    // picker rows are addressed by `id`, so the synthesized entry below is the
+    // shape dataWindow() and the data-search-results template read before.
     const dataEntries = this.chart.saveHandler.getFrequentlyUsed("data");
     for (let i = 0; i < dataEntries.length; i++) {
-      const entry = dataEntries[i].data;
-      if (entry && "data" in entry && entry.data) {
-        frequentlyUsed.data.push(entry.data);
+      const d = dataEntries[i].data;
+      if (!d || !("data" in d) || !d.data) {
+        continue;
       }
+      frequentlyUsed.data.push({
+        details: d.data.details,
+        id: `${d.source}-${d.name}`,
+        name: d.name ?? "",
+        type: "data",
+      });
     }
 
     const indicatorEntries = this.chart.saveHandler.getFrequentlyUsed("indicator");

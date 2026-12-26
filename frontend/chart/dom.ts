@@ -720,7 +720,13 @@ export class DOMHandler {
     this.chart.crosshairs[i] = fc
       .annotationSvgCrosshair()
       .y((d: { y?: number }) => d?.y ?? 0)
-      .x((d: { x?: number }) => d?.x ?? 0);
+      .x((d: { x?: number }) => d?.x ?? 0)
+      // The vendored crosshair renders its line handles' label text by binding
+      // the crosshair datum object; without this, the handle shows
+      // "[object Object]" at the top of the chart. The y-axis value label and
+      // the x-axis date label (AxisHandler) are the real crosshair readouts.
+      .yLabel(() => "")
+      .xLabel(() => "");
 
     if (this.chart.type === "webgl") {
       this.chart.webglMultiSeries[i] = fc

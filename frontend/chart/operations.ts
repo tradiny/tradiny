@@ -109,12 +109,24 @@ export class OperationsHandler {
 
       let pane: PaneConfig;
 
+      // Always send a real row count. count: 0 makes the backend answer with
+      // an empty data_init, which the dataprovider's empty-data branch treats
+      // as "no such asset" and tears the pane down (reopening the add window).
+      // This happens on every interval change, whose re-subscription carries
+      // no count from the search-result entity.
+      let requestedCount = data.count
+        ? parseInt(String(data.count))
+        : this.chart.dataProvider.count();
+      if (data.count && data.count < this.chart.visiblePoints!) {
+        this.chart.visiblePoints = data.count;
+      }
+
       const dataReq: DataSubscription = {
         type: "data",
         source,
         name,
         interval,
-        count: data.count ?? this.chart.dataProvider.count(),
+        count: requestedCount,
       };
 
       switch (data.details.type) {

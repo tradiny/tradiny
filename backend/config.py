@@ -41,6 +41,7 @@ CONFIG_FIELDS: list[tuple[str, str, str]] = [
         "Markets for Polygon.io (CSV format)",
     ),
     ("OPENAI_API_KEY", "", "API key for OpenAI"),
+    ("OPENAI_MODEL", "gpt-6-luna", "Chat model used for AI prompts"),
     (
         "SMTP_EMAIL_FROM",
         "",
@@ -137,6 +138,7 @@ class Config:
     POLYGON_IO_API_KEY: str
     POLYGON_MARKETS: str
     OPENAI_API_KEY: str
+    OPENAI_MODEL: str
     SMTP_EMAIL_FROM: str
     SMTP_EMAIL_TO: str
     SMTP_PASSWORD: str

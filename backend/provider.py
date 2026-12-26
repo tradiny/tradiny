@@ -12,8 +12,10 @@
 
 from __future__ import annotations
 
+import queue as _queue_module
 from threading import Thread, Event
-from multiprocessing import Process, Queue
+from multiprocessing import Process
+from multiprocessing import Queue as MPQueue
 from typing import Any, override
 
 import os
@@ -37,6 +39,15 @@ from app.handlers import handle_message_from_provider
 # (HANDLER_CONCURRENCY + 1), which stays sane at this value.
 HANDLER_CONCURRENCY = 32
 
+# Cross-process queue type. The provider queues must be real mp.Queue objects
+# so the parent (MonitoringThread) and the child (Provider process) share them:
+# under the "fork" start method the child inherits the parent's queue objects,
+# and mp.Queue's pipe/semaphore machinery keeps both ends in sync. A plain
+# queue.Queue would be copy-on-write across the fork, so puts in one process
+# would never be seen by the other. mp.Queue is only subscriptable in type
+# positions (it is a factory function at runtime), hence the alias.
+QueueType = MPQueue
+
 
 class MonitoringThread(Thread):
     provider_class: type[Provider]
@@ -49,10 +60,10 @@ class MonitoringThread(Thread):
     provider_started_event: Event
     last_response_time: float | None
 
-    monitoring_request_queue: Queue[str]
-    monitoring_response_queue: Queue[int]
-    request_queue: Queue[ProviderMessage]
-    response_queue: Queue[ProviderMessage]
+    monitoring_request_queue: QueueType[str]
+    monitoring_response_queue: QueueType[int]
+    request_queue: QueueType[ProviderMessage]
+    response_queue: QueueType[ProviderMessage]
 
     def __init__(
         self,
@@ -76,15 +87,23 @@ class MonitoringThread(Thread):
         self.create_queues()
 
     def create_queues(self) -> None:
-        # Queue for communicating active request count
-        self.monitoring_request_queue = Queue[str]()
-        self.monitoring_response_queue = Queue[int]()
-        self.request_queue = Queue[ProviderMessage]()
-        self.response_queue = Queue[ProviderMessage]()
+        # The queues must cross the process boundary: MonitoringThread (parent)
+        # puts requests and reads responses; the Provider process (child) does
+        # the opposite. mp.Queue carries the data through its pipe; under the
+        # "fork" start method the child inherits these exact objects, so both
+        # ends stay in sync. A plain queue.Queue would be copy-on-write across
+        # the fork and the two processes would never see each other's puts.
+        self.monitoring_request_queue: QueueType[str] = MPQueue()
+        self.monitoring_response_queue: QueueType[int] = MPQueue()
+        self.request_queue: QueueType[ProviderMessage] = MPQueue()
+        self.response_queue: QueueType[ProviderMessage] = MPQueue()
 
     @override
     def run(self) -> None:
-        self.provider = self.initialize_provider()
+        # MonitoringThread.run executes in the *parent* process: it supervises
+        # the provider child process (restart on no-response / overload) and
+        # polls the active-request count. The provider child runs Provider.run.
+        self.provider = self.spawn_provider()
         self.provider_started_event.set()
         self.last_response_time = time.time()
 
@@ -119,9 +138,10 @@ class MonitoringThread(Thread):
             except Exception as e:
                 logging.error(f"Error: {e}")
 
-    def initialize_provider(self):
-        self.create_queues()
-
+    def spawn_provider(self) -> Provider:
+        # The queues were created in __init__ (parent) and are inherited by the
+        # child through fork. The child's Provider.run reads them via the
+        # attributes set below — no queue recreation happens in the child.
         provider = self.provider_class()
         provider.set_monitoring_request_queue(self.monitoring_request_queue)
         provider.set_monitoring_response_queue(self.monitoring_response_queue)
@@ -138,7 +158,7 @@ class MonitoringThread(Thread):
             provider.join()
 
         self.provider_started_event.clear()
-        self.provider = self.initialize_provider()
+        self.provider = self.spawn_provider()
 
     def wait_for_provider_start(self) -> None:
         self.provider_started_event.wait()
@@ -179,26 +199,26 @@ class Provider(Process):
         """Hook for subclasses to fetch historical klines."""
         ...
 
-    monitoring_request_queue: Queue[str]
-    monitoring_response_queue: Queue[int]
-    request_queue: Queue[ProviderMessage]
-    response_queue: Queue[ProviderMessage]
+    monitoring_request_queue: QueueType[str]
+    monitoring_response_queue: QueueType[int]
+    request_queue: QueueType[ProviderMessage]
+    response_queue: QueueType[ProviderMessage]
 
     def __init__(self):
         super(Provider, self).__init__()
 
         self.active_requests = 0
 
-    def set_monitoring_request_queue(self, queue: Queue[str]) -> None:
+    def set_monitoring_request_queue(self, queue: QueueType[str]) -> None:
         self.monitoring_request_queue = queue
 
-    def set_monitoring_response_queue(self, queue: Queue[int]) -> None:
+    def set_monitoring_response_queue(self, queue: QueueType[int]) -> None:
         self.monitoring_response_queue = queue
 
-    def set_request_queue(self, queue: Queue[ProviderMessage]) -> None:
+    def set_request_queue(self, queue: QueueType[ProviderMessage]) -> None:
         self.request_queue = queue
 
-    def set_response_queue(self, queue: Queue[ProviderMessage]) -> None:
+    def set_response_queue(self, queue: QueueType[ProviderMessage]) -> None:
         self.response_queue = queue
 
     def run_async(self, coro):

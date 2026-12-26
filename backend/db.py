@@ -70,7 +70,9 @@ def populate_database_from_provider(
             data_entity: DataEntityRow = {
                 "id": f"{d['source']}-{d['name']}",
                 "name": d["name"],
-                "details": json.dumps(d),
+                # Serialized only for the SQL write; the row contract keeps the
+                # parsed dict (see DataEntityRow / unserialize_data_entity).
+                "details": d,
                 "type": "data",  # Set the type for this entry
             }
             data_entities.append(data_entity)
@@ -128,7 +130,9 @@ def populate_database(database_path: str) -> None:
             data_entity: DataEntityRow = {
                 "id": indicator["path"],
                 "name": indicator["name"],
-                "details": json.dumps(d),
+                # Serialized only for the SQL write; the row contract keeps the
+                # parsed dict (see DataEntityRow / unserialize_data_entity).
+                "details": d,
                 "type": "indicator",  # Set the type for this entry
             }
             data_entities.append(data_entity)
@@ -428,13 +432,16 @@ def insert_or_update_data_entities(
         cur.execute(sql_check, (data_entity["id"],))
         exists = cur.fetchone()
 
+        # The details column stores JSON text; serialize at the SQL boundary.
+        details_json = json.dumps(data_entity["details"])
+
         if not exists:
             cur.execute(
                 sql_insert,
                 (
                     data_entity["id"],
                     data_entity["name"],
-                    data_entity["details"],
+                    details_json,
                     data_entity["type"],
                 ),
             )
@@ -443,7 +450,7 @@ def insert_or_update_data_entities(
                 sql_update,
                 (
                     data_entity["name"],
-                    data_entity["details"],
+                    details_json,
                     data_entity["type"],
                     data_entity["id"],
                 ),

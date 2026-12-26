@@ -191,6 +191,12 @@ class BinanceAsyncClient:
         Returns a list of raw kline arrays:
         [open_time, open, high, low, close, volume, close_time, ...].
         """
+        # python-binance only truncates the output when the caller explicitly
+        # passed a limit; with the default (limit=None) it paginates the whole
+        # [start, end] range. Keeping that distinction: truncating here would
+        # silently drop the middle of large ranges (the "16:04 -> next-day
+        # 15:03" gap bug).
+        initial_limit_set = limit is not None
         if limit is None:
             limit = 1000
 
@@ -202,6 +208,7 @@ class BinanceAsyncClient:
         end_ts = _parse_datetime(end_str)
 
         output: list[RawKline] = []
+        pages = 0
         while True:
             params = {
                 "symbol": symbol,
@@ -218,7 +225,7 @@ class BinanceAsyncClient:
             if batch:
                 output.extend(batch)
 
-            if len(output) > limit:
+            if initial_limit_set and len(output) > limit:
                 output = output[:limit]
                 break
 
@@ -230,6 +237,11 @@ class BinanceAsyncClient:
 
             if end_ts is not None and start_ts >= end_ts:
                 break
+
+            # python-binance slept 1s after every 3rd page; keep that courtesy.
+            pages += 1
+            if pages % 3 == 0:
+                await asyncio.sleep(1)
 
         return output
 
@@ -298,10 +310,16 @@ class BinanceStream(Stream):
     @override
     async def stop(self) -> None:
         self._stop.set()
-        if self._task is not None:
-            self._task.cancel()
+        task = self._task
+        self._task = None
+        if task is not None:
+            task.cancel()
+            # Bounded wait: an unbounded `await task` here wedged the provider
+            # child's dispatch forever when the stream task's cancellation did
+            # not settle (observed live: on_close stuck on this await, leaking
+            # a semaphore slot per stuck stream until every history request
+            # blocked). The cancelled task is left to finish on its own loop.
             try:
-                await self._task
-            except (asyncio.CancelledError, Exception):
+                await asyncio.wait_for(asyncio.shield(task), timeout=5)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
                 pass
-            self._task = None

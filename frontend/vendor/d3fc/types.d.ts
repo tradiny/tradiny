@@ -76,15 +76,21 @@ export interface FcAxis extends FcComponent, FcAxisBase {}
 // ---------------------------------------------------------------------------
 
 /**
- * The crosshair annotation. Note: unlike the full d3fc crosshair, the
- * vendored version has no xLabel/yLabel methods (verified against
- * vendor/d3fc/annotation/src/svg/crosshair.js).
+ * The crosshair annotation. The vendored crosshair.js rebinds the line
+ * annotations' `label` accessors with y/x prefixes (include('label') +
+ * rebindAll), so yLabel/xLabel exist on it at runtime; they control the text
+ * rendered on the crosshair line handles (default: the datum object, which
+ * would display as "[object Object]").
  */
 export interface FcCrosshair extends FcComponent {
   x(): FcAccessor<number>;
   x(accessor: FcAccessor<number>): FcCrosshair;
   y(): FcAccessor<number>;
   y(accessor: FcAccessor<number>): FcCrosshair;
+  xLabel(): FcAccessor<unknown>;
+  xLabel(accessor: FcAccessor<unknown>): FcCrosshair;
+  yLabel(): FcAccessor<unknown>;
+  yLabel(accessor: FcAccessor<unknown>): FcCrosshair;
   xScale(): ChartScale;
   xScale(scale: ChartScale): FcCrosshair;
   yScale(): ChartScale;

@@ -338,10 +338,16 @@ export interface ChartContext {
   saveHandler: SaveHandler;
   renderer?: Renderer;
   gridHandler?: GridHandler;
+  /**
+   * Pops the last pane off the history stack. TradinyChart owns it; the
+   * drawing tool palette is written against a narrower structural type, so it
+   * is declared here too rather than widening DrawPicker's parameter.
+   */
+  back(): void;
   axisHandler: AxisHandler;
   interactionHandler: InteractionHandler;
   operationsHandler?: OperationsHandler;
-  drawingHandler?: DrawingHandler;
+  drawingHandler: DrawingHandler;
   DOMHandler: DOMHandler;
   cacheHandler: CacheHandler;
   dataHandler: DataHandler;

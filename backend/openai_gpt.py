@@ -57,7 +57,7 @@ async def query(
     system_content: str | None,
     user_content: str,
     img: str | None,
-    model: str = "gpt-5.1",
+    model: str = Config.OPENAI_MODEL,
     max_tokens: int = 64,
     on_chunk: ChunkCallback | None = None,
 ) -> None:
@@ -103,8 +103,7 @@ async def query(
         response = await client.chat.completions.create(
             model=model,
             messages=messages,
-            # max_tokens=max_tokens, # not supported for gpt-5.1
-            temperature=0,
+            # max_tokens=max_tokens, # not supported for the configured model
             top_p=1,
             stream=True,  # Enable streaming mode
         )
@@ -135,7 +134,7 @@ async def query_reply(
     client_ip: str,
     conversation_id: str | None,
     user_content: str,
-    model: str = "gpt-5.1",
+    model: str = Config.OPENAI_MODEL,
     max_tokens: int = 64,
     on_chunk: ChunkCallback | None = None,
 ) -> None:
@@ -166,8 +165,7 @@ async def query_reply(
         response = await client.chat.completions.create(
             model=model,
             messages=messages,
-            # max_tokens=max_tokens, # not supported for gpt-5.1
-            temperature=0,
+            # max_tokens=max_tokens, # not supported for the configured model
             top_p=1,
             stream=True,  # Enable streaming mode
         )

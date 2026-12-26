@@ -59,14 +59,20 @@ def clean_old_requests(obj: "LimitedSizeDict[str, list[float]]") -> None:
 
 def register_request(obj: "LimitedSizeDict[str, list[float]]", ip: str) -> None:
     clean_old_requests(obj)
-    obj[ip].append(time.time())
+    # A first-time IP has no entry yet; setdefault creates it without evicting
+    # anything, unlike __setitem__ which would pop the oldest entry at capacity.
+    timestamps = obj.get(ip)
+    if timestamps is None:
+        timestamps = []
+        obj[ip] = timestamps
+    timestamps.append(time.time())
 
 
 def is_request_allowed(
     maximum: str | int, obj: "LimitedSizeDict[str, list[float]]", ip: str
 ) -> bool:
     clean_old_requests(obj)
-    return len(obj[ip]) < int(maximum)
+    return len(obj.get(ip, [])) < int(maximum)
 
 
 def is_ip_address_whitelisted(client_ip: str, WHITELIST_IP: str) -> bool:

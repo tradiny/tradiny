@@ -163,7 +163,7 @@ function decorateSvgStrokeDecorator(metadata: SeriesMetadata) {
  */
 function decorateWebglFillDecorator(
   metadata: SeriesMetadata,
-  data: DataPoint[] | null,
+  getData: () => DataPoint[] | null,
 ) {
   const colors = metadata.color;
   let color: (d: DataPoint) => number[];
@@ -183,7 +183,7 @@ function decorateWebglFillDecorator(
   return (program: unknown) => {
     fc
       .webglFillColor()
-      .data(data ?? [])
+      .data(getData() ?? [])
       .value(color)(program);
   };
 }
@@ -191,13 +191,13 @@ function decorateWebglFillDecorator(
 /** The webgl stroke colour decorator for a line metadata block. */
 function decorateWebglStrokeDecorator(
   metadata: SeriesMetadata,
-  data: DataPoint[] | null,
+  getData: () => DataPoint[] | null,
 ) {
   const color = Utils.webglColor(metadata.color?.color);
   return (program: unknown) => {
     fc
       .webglStrokeColor()
-      .data(data ?? [])
+      .data(getData() ?? [])
       .value(() => color)(program);
   };
 }
@@ -236,8 +236,9 @@ export class DataHandler {
           if (!component) {
             break;
           }
+          metadata.series = component;
           component
-            .crossValue((d: DataPoint) => d.date)
+            .crossValue((d: DataPoint | undefined) => (d ? d.date : Number.NaN))
             .openValue(findDataKey(metadata.dataKeys, "open"))
             .highValue(findDataKey(metadata.dataKeys, "high"))
             .lowValue(findDataKey(metadata.dataKeys, "low"))
@@ -268,8 +269,9 @@ export class DataHandler {
           if (!dataKey) {
             break;
           }
+          metadata.series = component;
           component
-            .crossValue((d: DataPoint) => d.date)
+            .crossValue((d: DataPoint | undefined) => (d ? d.date : Number.NaN))
             .mainValue((d: DataPoint) => getDataKey(dataKey)(d));
 
           this.decorateComponent(component, metadata);
@@ -302,7 +304,7 @@ export class DataHandler {
             });
           }
           component
-            .crossValue((d: DataPoint) => d.date)
+            .crossValue((d: DataPoint | undefined) => (d ? d.date : Number.NaN))
             .mainValue((d: DataPoint) => getDataKey(dataKey)(d));
 
           this.decorateComponent(component, metadata);
@@ -325,16 +327,16 @@ export class DataHandler {
     component: FcCandlestickSeries | FcBarSeries | FcLineSeries,
     metadata: SeriesMetadata,
   ): void {
-    const data = this.chart.dataProvider.data;
+    const getData = () => this.chart.dataProvider.data;
     component.decorate(
       this.chart.type === "webgl"
-        ? decorateWebglFillDecorator(metadata, data)
+        ? decorateWebglFillDecorator(metadata, getData)
         : decorateSvgFillDecorator(metadata),
     );
     if (metadata.type === "line") {
       component.decorate(
         this.chart.type === "webgl"
-          ? decorateWebglStrokeDecorator(metadata, data)
+          ? decorateWebglStrokeDecorator(metadata, getData)
           : decorateSvgStrokeDecorator(metadata),
       );
     }

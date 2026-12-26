@@ -161,11 +161,14 @@ export class DrawingHandler {
   ];
 
   private chart: DrawingChart;
-  private active: boolean;
+  // `active` and `activeTool` are read by DrawPicker through its structural
+  // `DrawingHandlerLike`, so they stay public as they were before the
+  // migration.
+  active: boolean;
   private activeColor: string | null;
   private activeWidth: number;
   private activeText: string | null;
-  private activeTool: DrawTool | undefined;
+  activeTool: DrawTool | null;
   private activeLine: DrawingLine | null;
   private activeLines: DrawingLine[] | null;
   private initialPoint: [number, number] | null;
@@ -181,7 +184,7 @@ export class DrawingHandler {
     this.activeColor = "#00ffff";
     this.activeWidth = 2;
     this.activeText = null;
-    this.activeTool = undefined;
+    this.activeTool = null;
     this.activeLine = null;
     this.activeLines = null;
     this.initialPoint = null;
@@ -838,9 +841,9 @@ export class DrawingHandler {
     this.active = !this.active;
 
     if (this.active) {
-      this.activeTool = tool ?? undefined;
+      this.activeTool = tool ?? null;
     } else {
-      this.activeTool = undefined;
+      this.activeTool = null;
     }
 
     const icon = this.chart.controlsEl.select(`.${tool}-icon`);
