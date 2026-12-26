@@ -14,7 +14,7 @@ The deployment process involves building the frontend and integrating it into a 
 
 ### Data Provider
 
-Each data provider functions as a separate process, communicating with the FastAPI application via queues. This setup ensures efficient and asynchronous message processing between the providers and the API. For detailed information on message handling, refer to `websocket_server.py` and `provider.py`.
+Each data provider functions as a separate process, communicating with the FastAPI application via queues. This setup ensures efficient and asynchronous message processing between the providers and the API. For detailed information on message handling, refer to `app/router.py`, `app/handlers.py`, and `provider.py`.
 
 Learn more in [Add Data Source](../backend/data.md).
 
@@ -24,7 +24,7 @@ To ensure timely and non-blocking execution, alerts are processed using threads.
 
 ### Periodic Actions
 
-To maintain optimal performance and reliability, the system performs periodic actions managed in `websocket_server.py`. These actions include cleaning up cached data to free resources. If live updates are not detected, the system sends notifications to providers to restart the live data stream, ensuring continuous data availability and preventing disruptions.
+To maintain optimal performance and reliability, the system performs periodic actions managed in `app/periodic.py`. These actions include cleaning up cached data to free resources. If live updates are not detected, the system sends notifications to providers to restart the live data stream, ensuring continuous data availability and preventing disruptions.
 
 ### WebGL vs. SVG
 
@@ -32,7 +32,7 @@ We utilize WebGL for rendering lines, candlesticks, and bars on the GPU, harness
 
 Conversely, elements such as axes, labels, and drawings are rendered using SVG, allowing us to implement high-level features while maintaining fast performance.
 
-The remainder of the interface is built with standard HTML, CSS, and JavaScript to keep the application lightweight, avoiding the overhead of high-level frameworks like React or Angular.
+The remainder of the interface is built with standard HTML, CSS, and strict TypeScript to keep the application lightweight, avoiding the overhead of high-level frameworks like React or Angular.
 
 ### Consequences of Using WebGL
 

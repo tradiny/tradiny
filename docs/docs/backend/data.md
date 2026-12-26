@@ -3,6 +3,7 @@ To add a data source, create a new class in the `backend/data_providers/` direct
 Here are the existing data source providers:
 
 1. **Binance** - Fetches and streams live data from the Binance cryptocurrency exchange.
+1. **Hyperliquid** - Fetches and streams live data from the Hyperliquid decentralized exchange. Note: Hyperliquid uses bare coin names (`BTC`, `ETH`, `SOL`), not exchange-style symbols like `BTC-USD`.
 1. **Polygon** - Fetches and streams live data from Polygon.io.
 1. **CSV** - Parses and provides data from CSV files.
 
@@ -68,17 +69,17 @@ This will execute the `get_dataset` method, which should return a list of object
 
 After implementing the `get_dataset` method, run the `populate.py` script. This allows you to see the data sources in the user interface and begin implementing methods for streaming data and fetching historical data.
 
-Each provider operates as a separate process, communicating with the asynchronous WebSocket FastAPI application using queues. You don't need to worry about asynchronous programming; your entire implementation will be synchronous.
+Each provider operates as a separate process, communicating with the asynchronous WebSocket FastAPI application using queues. Since the async rewrite, the provider hooks are `async def` coroutines: each provider process runs a single asyncio event loop, and all I/O (history fetches, websocket streams) is async. Implement the hooks as `async def` and `await` your I/O; do not block the loop with synchronous calls.
 
 Note: We chose to use a process because it provides a safer, more stable approach for data source libraries, based on our experience.
 
 For convenience, if you inherit from the `Provider` class, communication methods and process management are included. This means you only need to implement:
 
-- `init(self)`: Optionally initialize objects.
+- `init(self)`: Optionally initialize objects. Runs once when the provider process starts.
 - `start_streaming(self, ws_client, symbol, interval)`: Triggered when a user, identified by `ws_client` (which is an `id()`), connects to your data source. Your task is to send new data points to the queue.
 
 ```python
-self.send_from({
+self.respond({
     'action': 'write_message',
     'ws_clients': ws_clients, # send the message to these ws_clients
     'source': "my_provider",
@@ -127,8 +128,10 @@ To get your MyProvider process going, register it in the `provider.py` file to i
 ```python
     # ...
     provider_configs = [
-        # ...
-        ("YOUR_API_KEY", "data_providers.my_provider", "MyProvider"), # <-- here
+        # (env_key, module_path, class_name, require_api_key)
+        ("YOUR_API_KEY", "data_providers.my_provider", "MyProvider", True), # <-- here
     ]
     # ...
 ```
+
+The fourth element controls whether the provider requires an API key: `True` skips the provider when the corresponding env variable is empty (for example, a provider needing `YOUR_API_KEY`), `False` starts it unconditionally (like Hyperliquid, which needs no key).

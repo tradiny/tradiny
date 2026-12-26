@@ -16,10 +16,12 @@ nav:
       - Plot Indicator: frontend/indicator.md
       - Draw Annotations: frontend/draw.md
       - Add Theme: frontend/theme.md
+      - Type Safety and Tests: frontend/typing.md
     - Backend:
       - Add Data Source: backend/data.md
       - Add Indicator: backend/indicator.md
       - Add Notification Type: backend/notification.md
+      - Type Safety and Tests: backend/typing.md
   - Development Plan: plan.md
   - License: license.md
 plugins:

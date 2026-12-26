@@ -12,6 +12,16 @@ To ensure consistent code style in the Frontend, please execute the following co
 npm run format
 ```
 
+#### Frontend Type Safety
+
+The whole `frontend/` code base is written in strict TypeScript and enforced by the TypeScript compiler. Before submitting a pull request, make sure the check passes:
+
+```
+cd frontend && npm run typecheck
+```
+
+This runs `tsc --noEmit` over all sources; the expected result is zero diagnostics. See the Type Safety and Tests page under Frontend for the conventions and the no-unneeded-`any` rule behind them.
+
 #### Backend Formatting
 
 For maintaining uniformity in the Backend codebase, please use the `black` formatter. Follow these steps:
@@ -23,6 +33,16 @@ For maintaining uniformity in the Backend codebase, please use the `black` forma
 1. Format your code by running:
 
     black .
+
+#### Backend Type Safety
+
+The whole `backend/` code base is strictly typed and enforced by two automated gates. Before submitting a pull request, make sure both pass:
+
+```
+cd backend && python3 -m pytest tests/ -v
+```
+
+This runs `ty check` (full strict mode, zero diagnostics expected) and the no-`Any` rule check (`check_no_any.py`). See the Type Safety and Tests page under Backend for the conventions and the rule behind them.
 
 #### Docs Formatting
 

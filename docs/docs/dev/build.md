@@ -8,7 +8,7 @@ To install the necessary dependencies, run the following command:
 pip3 install -r requirements.txt
 ```
 
-Note: Tested with Python 3.12.
+Note: Dependencies are pinned and verified on Python 3.15.3; the backend code also runs on Python 3.12 (the type checker targets 3.15 typeshed, see the Type Safety and Tests page under Backend).
 
 ### Configuration
 
@@ -43,7 +43,7 @@ npm install
 npm update
 ```
 
-This library has been tested with Node.js version 20.
+This library has been tested with Node.js version 20. The frontend is written in strict TypeScript; the compiler settings live in `frontend/tsconfig.json` (see the Type Safety and Tests page under Frontend).
 
 ### Building
 

@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "build": "cross-env NODE_ENV=production webpack --mode production --config webpack.config.js",
+    "typecheck": "tsc --noEmit",
     "format": "npx prettier . --write",
     "start": "webpack serve"
   },
